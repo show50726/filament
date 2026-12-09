@@ -339,6 +339,8 @@ io::sstream& CodeGenerator::generateCommonProlog(io::sstream& out, ShaderStage c
     out << "#define CONFIG_MAX_EXTRA_DIRECTIONAL_LIGHTS "
         << (int) CONFIG_MAX_EXTRA_DIRECTIONAL_LIGHTS << "\n";
 
+    out << "#define CONFIG_MAX_BONE_COUNT " << (int) CONFIG_MAX_BONE_COUNT << "\n";
+
     if (mFeatureLevel == FeatureLevel::FEATURE_LEVEL_0) {
         // On ES2 since we don't have post-processing, we need to emulate EGL_GL_COLORSPACE_KHR,
         // when it's not supported.

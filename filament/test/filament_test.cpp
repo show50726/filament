@@ -4665,6 +4665,57 @@ TEST_F(SceneCacheTest, SetSkinningBufferUpdatesCache) {
             cache.renderableCache.getSoA().elementAt<FScene::SKINNING_BUFFER>(idx2).handle);
 }
 
+TEST_F(SceneCacheTest, SkinningBufferRangeValidation) {
+    auto& rcm = engine->getRenderableManager();
+
+    // Small SkinningBuffer (logical 9, physical 256) allows offset 0.
+    SkinningBuffer* sbSmall = SkinningBuffer::Builder()
+            .boneCount(9)
+            .initialize(true)
+            .build(*engine);
+    ASSERT_NE(sbSmall, nullptr);
+
+    Entity const e = createEntity();
+    engine->getTransformManager().create(e);
+    RenderableManager::Builder(1)
+            .boundingBox({{ -1, -1, -1 }, { 1, 1, 1 }})
+            .enableSkinningBuffers(true)
+            .skinning(sbSmall, 9, 0)
+            .build(*engine, e);
+    auto const ri = rcm.getInstance(e);
+    ASSERT_TRUE(ri);
+
+    // Updating to a valid slice in a larger buffer (logical 512, physical 512) succeeds.
+    SkinningBuffer* sbLarge = SkinningBuffer::Builder()
+            .boneCount(512)
+            .initialize(true)
+            .build(*engine);
+    ASSERT_NE(sbLarge, nullptr);
+    rcm.setSkinningBuffer(ri, sbLarge, 16, 256);
+
+#if GTEST_HAS_EXCEPTIONS
+    // Zero-bone SkinningBuffer is rejected.
+    EXPECT_THROW(SkinningBuffer::Builder().boneCount(0).build(*engine),
+            utils::PreconditionPanic);
+    // Non-zero offset into a 256-slot physical buffer exceeds UBO capacity.
+    EXPECT_THROW(rcm.setSkinningBuffer(ri, sbSmall, 4, 1),
+            utils::PreconditionPanic);
+    // Logical count exceeding boneCount is rejected.
+    EXPECT_THROW(rcm.setSkinningBuffer(ri, sbSmall, 10, 0),
+            utils::PreconditionPanic);
+    // Offset exceeding physical UBO capacity (512 - 256 = 256) is rejected.
+    EXPECT_THROW(rcm.setSkinningBuffer(ri, sbLarge, 16, 257),
+            utils::PreconditionPanic);
+    // Null SkinningBuffer is rejected.
+    EXPECT_THROW(rcm.setSkinningBuffer(ri, nullptr, 1, 0),
+            utils::PreconditionPanic);
+#endif
+
+    engine->destroy(e);
+    engine->destroy(sbLarge);
+    engine->destroy(sbSmall);
+}
+
 TEST_F(SceneCacheTest, LightDataCapacityForSimdOverRead) {
     auto roundup4 = [](size_t n) { return (n + 3u) & ~size_t(3u); };
 

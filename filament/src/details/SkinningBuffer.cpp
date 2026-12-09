@@ -74,6 +74,8 @@ SkinningBuffer::Builder& SkinningBuffer::Builder::name(utils::ImmutableCString c
 }
 
 SkinningBuffer* SkinningBuffer::Builder::build(Engine& engine) const {
+    FILAMENT_CHECK_PRECONDITION(mImpl->mBoneCount > 0)
+            << "SkinningBuffer boneCount must be greater than 0";
     return downcast(engine).createSkinningBuffer(*this);
 }
 
@@ -90,19 +92,21 @@ FSkinningBuffer::FSkinningBuffer(FEngine& engine, const Builder& builder)
     //     than the minimum required size of the uniform block (the value of
     //     UNIFORM_BLOCK_DATA_SIZE).
 
+    size_t const physicalBoneCount = getPhysicalBoneCount(mBoneCount);
+
     // TODO: We should also tag the texture created inside createIndicesAndWeightsHandle.
     mHandle = driver.createBufferObject(
-            getPhysicalBoneCount(mBoneCount) * sizeof(PerRenderableBoneUib::BoneData),
+            physicalBoneCount * sizeof(PerRenderableBoneUib::BoneData),
             BufferObjectBinding::UNIFORM,
             BufferUsage::DYNAMIC,
             utils::ImmutableCString{ builder.getName() });
 
-    if (builder->mInitialize) {
-        // initialize the bones to identity (before rounding up)
-        auto* out = driver.allocatePod<PerRenderableBoneUib::BoneData>(mBoneCount);
-        std::uninitialized_fill_n(out, mBoneCount, makeBone({}));
+    if (builder->mInitialize && physicalBoneCount > 0) {
+        // Initialize all physical bone slots to identity so padded slots contain valid transforms.
+        auto* out = driver.allocatePod<PerRenderableBoneUib::BoneData>(physicalBoneCount);
+        std::uninitialized_fill_n(out, physicalBoneCount, makeBone({}));
         driver.updateBufferObject(mHandle, {
-            out, mBoneCount * sizeof(PerRenderableBoneUib::BoneData) }, 0);
+            out, physicalBoneCount * sizeof(PerRenderableBoneUib::BoneData) }, 0);
     }
 }
 

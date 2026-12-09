@@ -589,12 +589,10 @@ void FEngine::init() {
         });
         mDummyUniformBuffer = driverApi.createBufferObject(dummyUboSize,
                 BufferObjectBinding::UNIFORM, BufferUsage::STATIC);
-        if (UTILS_UNLIKELY(driverApi.isWorkaroundNeeded(Workaround::ADRENO_UNIFORM_ARRAY_CRASH))) {
-            auto* const initData = driverApi.allocatePod<PerRenderableBoneUib::BoneData>(1);
-            memset(initData, 0, sizeof(PerRenderableBoneUib::BoneData));
-            driverApi.updateBufferObject(mDummyUniformBuffer,
-                    { initData, sizeof(PerRenderableBoneUib::BoneData) }, 0);
-        }
+        void* const dummyZero = calloc(1, dummyUboSize);
+        driverApi.updateBufferObject(mDummyUniformBuffer,
+                BufferDescriptor{ dummyZero, dummyUboSize,
+                        [](void* buffer, size_t, void*) { free(buffer); } }, 0);
 
         mLightManager.init(*this);
         mDFG.init(*this);

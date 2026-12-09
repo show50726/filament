@@ -1962,6 +1962,83 @@ TEST_F(MaterialCompiler, MetalShaderMinification) {
     }
 }
 
+TEST_F(MaterialCompiler, SkinningShaderBoundsMultiTarget) {
+    auto extractSkinningVertexShader = [](Package const& pkg,
+            filamat::ChunkType materialTag, filamat::ChunkType dictTag,
+            filaflat::ShaderContent& shaderContent) -> bool {
+        filaflat::ChunkContainer container(pkg.getData(), pkg.getSize());
+        if (!container.parse()) {
+            return false;
+        }
+        filaflat::BlobDictionary dictionary;
+        filaflat::DictionaryReader::unflatten(container, dictTag, dictionary);
+        filaflat::MaterialChunk materialChunk(container);
+        if (!materialChunk.initialize(materialTag)) {
+            return false;
+        }
+
+        filament::Variant foundVariant;
+        bool found = false;
+        materialChunk.visitShaders([&](ShaderModel model, filament::Variant variant,
+                ShaderStage stage) {
+            if (!found && model == ShaderModel::MOBILE && stage == ShaderStage::VERTEX &&
+                    variant.hasSkinningOrMorphing()) {
+                foundVariant = variant;
+                found = true;
+            }
+        });
+        if (!found) {
+            return false;
+        }
+        return materialChunk.getShader(shaderContent, dictionary,
+                ShaderModel::MOBILE, foundVariant, ShaderStage::VERTEX);
+    };
+
+    // OpenGL Feature Level 1 (Mobile) - inspect emitted GLSL definitions and helpers
+    {
+        MaterialBuilder builder = createTextureGatherLitSurfaceBuilder();
+        builder.targetApi(MaterialBuilder::TargetApi::OPENGL);
+        builder.featureLevel(FeatureLevel::FEATURE_LEVEL_1);
+        builder.optimization(MaterialBuilder::Optimization::NONE);
+        Package const pkg = builder.build(*jobSystem);
+        ASSERT_TRUE(pkg.isValid());
+
+        filaflat::ShaderContent glslContent;
+        ASSERT_TRUE(extractSkinningVertexShader(pkg, filamat::ChunkType::MaterialGlsl,
+                filamat::ChunkType::DictionaryText, glslContent));
+        std::string const glsl(reinterpret_cast<char const*>(glslContent.data()),
+                glslContent.size());
+        EXPECT_NE(glsl.find("#define CONFIG_MAX_BONE_COUNT"), std::string::npos);
+        EXPECT_NE(glsl.find("clampBoneIndex"), std::string::npos);
+        EXPECT_NE(glsl.find("getSkinningPairRange"), std::string::npos);
+    }
+
+    // Vulkan (SPIR-V compilation + validation)
+    {
+        MaterialBuilder builder = createTextureGatherLitSurfaceBuilder();
+        builder.targetApi(MaterialBuilder::TargetApi::VULKAN);
+        Package const pkg = builder.build(*jobSystem);
+        ASSERT_TRUE(pkg.isValid());
+    }
+
+    // Metal (MSL compilation)
+    {
+        MaterialBuilder builder = createTextureGatherLitSurfaceBuilder();
+        builder.targetApi(MaterialBuilder::TargetApi::METAL);
+        Package const pkg = builder.build(*jobSystem);
+        ASSERT_TRUE(pkg.isValid());
+    }
+
+#if FILAMENT_SUPPORTS_WEBGPU
+    {
+        MaterialBuilder builder = createTextureGatherLitSurfaceBuilder();
+        builder.targetApi(MaterialBuilder::TargetApi::WEBGPU);
+        Package const pkg = builder.build(*jobSystem);
+        ASSERT_TRUE(pkg.isValid());
+    }
+#endif
+}
+
 int main(int argc, char** argv) {
     ::testing::InitGoogleTest(&argc, argv);
     const int rv = RUN_ALL_TESTS();

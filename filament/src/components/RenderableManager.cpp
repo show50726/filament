@@ -506,6 +506,22 @@ RenderableManager::Builder::Result RenderableManager::Builder::build(Engine& eng
     FILAMENT_CHECK_PRECONDITION(mImpl->mSkinningBufferOffset <= std::numeric_limits<uint16_t>::max())
             << "skinning buffer offset > " << std::numeric_limits<uint16_t>::max();
 
+    if (mImpl->mSkinningBufferMode && mImpl->mSkinningBuffer) {
+        size_t const logicalCount = mImpl->mSkinningBuffer->getBoneCount();
+        size_t const physicalCount = FSkinningBuffer::getPhysicalBoneCount(logicalCount);
+        FILAMENT_CHECK_PRECONDITION(
+                mImpl->mSkinningBoneCount <= logicalCount &&
+                mImpl->mSkinningBufferOffset <= logicalCount - mImpl->mSkinningBoneCount)
+                << "SkinningBuffer range exceeds boneCount (size=" << logicalCount
+                << ", count=" << mImpl->mSkinningBoneCount
+                << ", offset=" << mImpl->mSkinningBufferOffset << ")";
+        FILAMENT_CHECK_PRECONDITION(
+                CONFIG_MAX_BONE_COUNT <= physicalCount &&
+                mImpl->mSkinningBufferOffset <= physicalCount - CONFIG_MAX_BONE_COUNT)
+                << "SkinningBuffer offset exceeds physical UBO capacity (physicalCount="
+                << physicalCount << ", offset=" << mImpl->mSkinningBufferOffset << ")";
+    }
+
     FILAMENT_CHECK_PRECONDITION(
             mImpl->mInstanceCount <= CONFIG_MAX_INSTANCES || !mImpl->mInstanceBuffer)
             << "instance count is " << mImpl->mInstanceCount
@@ -720,19 +736,33 @@ void FRenderableManager::create(
                         .offset = 0,
                         .skinningBufferMode = false };
 
+                // Coalesce user bone data and identity tail padding into a single UBO upload.
+                auto* UTILS_RESTRICT out = driver.allocatePod<PerRenderableBoneUib::BoneData>(
+                        CONFIG_MAX_BONE_COUNT);
                 if (builder->mUserBones) {
-                    FSkinningBuffer::setBones(mEngine, bones.handle,
-                            builder->mUserBones, boneCount, 0);
+                    for (size_t i = 0; i < boneCount; ++i) {
+                        mat4f transform(builder->mUserBones[i].unitQuaternion);
+                        transform[3] = float4{ builder->mUserBones[i].translation, 1.0f };
+                        out[i] = FSkinningBuffer::makeBone(transform);
+                    }
+                    if (boneCount < CONFIG_MAX_BONE_COUNT) {
+                        std::uninitialized_fill_n(out + boneCount,
+                                CONFIG_MAX_BONE_COUNT - boneCount, FSkinningBuffer::makeBone({}));
+                    }
                 } else if (builder->mUserBoneMatrices) {
-                    FSkinningBuffer::setBones(mEngine, bones.handle,
-                            builder->mUserBoneMatrices, boneCount, 0);
+                    for (size_t i = 0; i < boneCount; ++i) {
+                        out[i] = FSkinningBuffer::makeBone(builder->mUserBoneMatrices[i]);
+                    }
+                    if (boneCount < CONFIG_MAX_BONE_COUNT) {
+                        std::uninitialized_fill_n(out + boneCount,
+                                CONFIG_MAX_BONE_COUNT - boneCount, FSkinningBuffer::makeBone({}));
+                    }
                 } else {
-                    // initialize the bones to identity
-                    auto* out = driver.allocatePod<PerRenderableBoneUib::BoneData>(boneCount);
-                    std::uninitialized_fill_n(out, boneCount, FSkinningBuffer::makeBone({}));
-                    driver.updateBufferObject(bones.handle, {
-                            out, boneCount * sizeof(PerRenderableBoneUib::BoneData) }, 0);
+                    std::uninitialized_fill_n(out, CONFIG_MAX_BONE_COUNT,
+                            FSkinningBuffer::makeBone({}));
                 }
+                driver.updateBufferObject(bones.handle, {
+                        out, CONFIG_MAX_BONE_COUNT * sizeof(PerRenderableBoneUib::BoneData) }, 0);
             }
         }
 
@@ -1043,8 +1073,14 @@ void FRenderableManager::setSkinningBuffer(Instance const ci,
     FILAMENT_CHECK_PRECONDITION(bones.skinningBufferMode)
             << "Enable skinning buffer mode to use this API";
 
+    FILAMENT_CHECK_PRECONDITION(skinningBuffer != nullptr)
+            << "skinningBuffer cannot be null";
+
     FILAMENT_CHECK_PRECONDITION(count <= CONFIG_MAX_BONE_COUNT)
-            << "SkinningBuffer larger than 256 (count=" << count << ")";
+            << "SkinningBuffer larger than " << CONFIG_MAX_BONE_COUNT << " (count=" << count << ")";
+
+    FILAMENT_CHECK_PRECONDITION(offset <= std::numeric_limits<uint16_t>::max())
+            << "skinning buffer offset > " << std::numeric_limits<uint16_t>::max();
 
     // According to the OpenGL ES 3.2 specification in 7.6.3 Uniform
     // Buffer Object Bindings:
@@ -1054,11 +1090,18 @@ void FRenderableManager::setSkinningBuffer(Instance const ci,
     //     UNIFORM_BLOCK_DATA_SIZE).
     //
 
+    size_t const logicalCount = skinningBuffer->getBoneCount();
+    size_t const physicalCount = FSkinningBuffer::getPhysicalBoneCount(logicalCount);
+
+    FILAMENT_CHECK_PRECONDITION(count <= logicalCount && offset <= logicalCount - count)
+            << "SkinningBuffer range exceeds boneCount (size=" << logicalCount
+            << ", count=" << count << ", offset=" << offset << ")";
+
     count = CONFIG_MAX_BONE_COUNT;
 
-    FILAMENT_CHECK_PRECONDITION(count + offset <= skinningBuffer->getBoneCount())
-            << "SkinningBuffer overflow (size=" << skinningBuffer->getBoneCount()
-            << ", count=" << count << ", offset=" << offset << ")";
+    FILAMENT_CHECK_PRECONDITION(count <= physicalCount && offset <= physicalCount - count)
+            << "SkinningBuffer offset exceeds physical UBO capacity (physicalCount="
+            << physicalCount << ", count=" << count << ", offset=" << offset << ")";
 
     auto const handle = skinningBuffer->getHwHandle();
     if (bones.handle != handle || bones.offset != uint16_t(offset) ||
