@@ -556,6 +556,7 @@ std::ostream& operator<<(std::ostream& out, const RenderQuality& in) {
 int parse(jsmntok_t const* tokens, int i, const char* jsonChunk, AmbientOcclusionOptions::AmbientOcclusionType* out) {
     if (0 == compare(tokens[i], jsonChunk, "SAO")) { *out = AmbientOcclusionOptions::AmbientOcclusionType::SAO; }
     else if (0 == compare(tokens[i], jsonChunk, "GTAO")) { *out = AmbientOcclusionOptions::AmbientOcclusionType::GTAO; }
+    else if (0 == compare(tokens[i], jsonChunk, "CORTAO")) { *out = AmbientOcclusionOptions::AmbientOcclusionType::CORTAO; }
     else {
         slog.w << "Invalid AmbientOcclusionOptions::AmbientOcclusionType: '" << STR(tokens[i], jsonChunk) << "'" << io::endl;
     }
@@ -566,6 +567,7 @@ std::ostream& operator<<(std::ostream& out, AmbientOcclusionOptions::AmbientOccl
     switch (in) {
         case AmbientOcclusionOptions::AmbientOcclusionType::SAO: return out << "\"SAO\"";
         case AmbientOcclusionOptions::AmbientOcclusionType::GTAO: return out << "\"GTAO\"";
+        case AmbientOcclusionOptions::AmbientOcclusionType::CORTAO: return out << "\"CORTAO\"";
     }
     return out << "\"INVALID\"";
 }

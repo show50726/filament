@@ -443,6 +443,8 @@ struct AmbientOcclusionOptions {
         SAO,
         /** use Ground Truth-Based Ambient Occlusion */
         GTAO,
+        /** use Circular Occluder Ray-Traced Ambient Occlusion */
+        CORTAO,
     };
 
     /** Type of ambient occlusion algorithm. */
@@ -454,7 +456,7 @@ struct AmbientOcclusionOptions {
 
     /**
      * Self-occlusion bias in meters. Use to avoid self-occlusion.
-     * Between 0 and a few mm. No effect when aoType set to GTAO
+     * Between 0 and a few mm. Only used by SAO
      */
     float bias = 0.0005f;
 
@@ -464,7 +466,10 @@ struct AmbientOcclusionOptions {
     float intensity = 1.0f;
     /** depth distance that constitute an edge for filtering */
     float bilateralThreshold = 0.05f;
-    /** affects # of samples used for AO and params for filtering */
+    /**
+     * Controls AO sampling and filtering. CORTAO traces 16 rays per pixel against
+     * up to 7, 11, 16 or 32 disks at LOW, MEDIUM, HIGH or ULTRA respectively.
+     */
     QualityLevel quality = QualityLevel::LOW;
     /** affects AO smoothness. Recommend setting to HIGH when aoType set to GTAO. */
     QualityLevel lowPassFilter = QualityLevel::MEDIUM;
@@ -474,7 +479,7 @@ struct AmbientOcclusionOptions {
     bool enabled = false;
     /** enables bent normals computation from AO, and specular AO */
     bool bentNormals = false;
-    /** min angle in radian to consider. No effect when aoType set to GTAO. */
+    /** min angle in radian to consider. Only used by SAO. */
     float minHorizonAngleRad = 0.0f;
     /**
      * Screen Space Cone Tracing (SSCT) options

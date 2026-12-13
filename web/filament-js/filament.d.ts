@@ -2215,6 +2215,7 @@ export enum View$AmbientOcclusionOptions$AmbientOcclusionType {
     SAO, // /** use Scalable Ambient Occlusion */
 
     GTAO, // /** use Ground Truth-Based Ambient Occlusion */
+    CORTAO, // /** use Circular Occluder Ray-Traced Ambient Occlusion */
 
 }
 
@@ -2282,7 +2283,7 @@ export interface View$AmbientOcclusionOptions {
     power?: number;
     /**
      * Self-occlusion bias in meters. Use to avoid self-occlusion.
-     * Between 0 and a few mm. No effect when aoType set to GTAO
+     * Between 0 and a few mm. Only used by SAO
      */
     bias?: number;
     /** How each dimension of the AO buffer is scaled. Must be either 0.5 or 1.0. */
@@ -2291,7 +2292,10 @@ export interface View$AmbientOcclusionOptions {
     intensity?: number;
     /** depth distance that constitute an edge for filtering */
     bilateralThreshold?: number;
-    /** affects # of samples used for AO and params for filtering */
+    /**
+     * Controls AO sampling and filtering. CORTAO traces 16 rays per pixel against
+     * up to 7, 11, 16 or 32 disks at LOW, MEDIUM, HIGH or ULTRA respectively.
+     */
     quality?: View$QualityLevel;
     /** affects AO smoothness. Recommend setting to HIGH when aoType set to GTAO. */
     lowPassFilter?: View$QualityLevel;
@@ -2301,7 +2305,7 @@ export interface View$AmbientOcclusionOptions {
     enabled?: boolean;
     /** enables bent normals computation from AO, and specular AO */
     bentNormals?: boolean;
-    /** min angle in radian to consider. No effect when aoType set to GTAO. */
+    /** min angle in radian to consider. Only used by SAO. */
     minHorizonAngleRad?: number;
     // JavaScript binding for ssct is not yet supported, must use default value.
     // JavaScript binding for gtao is not yet supported, must use default value.

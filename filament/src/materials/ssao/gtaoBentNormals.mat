@@ -2,6 +2,11 @@ material {
     name : gtao,
     parameters : [
         {
+            type : float3,
+            name : cortaoParams,
+            precision : high
+        },
+        {
             type : sampler2d,
             name : depth,
             precision: high,
@@ -105,6 +110,11 @@ material {
     constants : [
         {
             type : bool,
+            name : cortao,
+            default : false
+        },
+        {
+            type : bool,
             name : useVisibilityBitmasks,
             default : false
         },
@@ -150,6 +160,7 @@ fragment {
     #include "ssctImpl.fs"
     #include "../utils/geometry.fs"
     #include "ssaoUtils.fs"
+    #include "cortaoImpl.fs"
 
     void dummy(){}
 
@@ -168,7 +179,11 @@ fragment {
         vec3 bentNormal = normal;
 
         if (materialParams.intensity > 0.0) {
-            groundTruthAmbientOcclusion(occlusion, bentNormal, uv, origin, normal);
+            if (materialConstants_cortao) {
+                circularOccluderAmbientOcclusion(occlusion, bentNormal, uv, origin, normal);
+            } else {
+                groundTruthAmbientOcclusion(occlusion, bentNormal, uv, origin, normal);
+            }
         }
 
         if (materialParams.ssctIntensity > 0.0) {

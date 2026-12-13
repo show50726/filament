@@ -170,6 +170,19 @@
       }
     },
     {
+      "name": "ssao_cortao",
+      "apply_presets": [
+        "base",
+        "damaged_helmet"
+      ],
+      "gltf_test": {
+        "rendering": {
+          "view.ssao.enabled": true,
+          "view.ssao.aoType": "CORTAO"
+        }
+      }
+    },
+    {
       "name": "ssao_sao",
       "apply_presets": [
         "base",

@@ -822,7 +822,7 @@ void ViewerGui::updateUserInterface() {
         ImGui::Checkbox("Enabled", &ssao.enabled);
 
         int ambienOcclusionType = (int)ssao.aoType;
-        ImGui::Combo("AO Type", &ambienOcclusionType, "SAO\0GTAO\0\0");
+        ImGui::Combo("AO Type", &ambienOcclusionType, "SAO\0GTAO\0CORTAO\0\0");
         ssao.aoType = (decltype(ssao.aoType))ambienOcclusionType;
 
         int quality = (int) ssao.quality;
@@ -838,6 +838,8 @@ void ViewerGui::updateUserInterface() {
         ImGui::SliderFloat("Power", &ssao.power, 1.0f, 8.0f);
 
         switch (ssao.aoType) {
+            case AmbientOcclusionOptions::AmbientOcclusionType::CORTAO:
+                break;
             case AmbientOcclusionOptions::AmbientOcclusionType::SAO: {
                 ImGui::SliderFloat("Min horizon angle", &ssao.minHorizonAngleRad, 0.0f,
                         (float) M_PI_4);
