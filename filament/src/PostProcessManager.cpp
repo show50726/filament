@@ -1044,27 +1044,34 @@ FrameGraphId<FrameGraphTexture> PostProcessManager::screenSpaceAmbientOcclusion(
     };
 
     float sampleCount{};
+    // CORTAO disk radius multiplier and maximum radius relative to the sample distance.
+    // Tune both with the sample budget to keep coverage stable as the spiral gets denser.
+    float2 diskParams{};
     float spiralTurns{};
     float standardDeviation{};
     switch (options.quality) {
         default:
         case QualityLevel::LOW:
             sampleCount = 7.0f;
+            diskParams = { 1.10f, 0.95f };
             spiralTurns = 3.0f;
             standardDeviation = 8.0;
             break;
         case QualityLevel::MEDIUM:
             sampleCount = 11.0f;
+            diskParams = { 1.10f, 0.90f };
             spiralTurns = 6.0f;
             standardDeviation = 8.0;
             break;
         case QualityLevel::HIGH:
             sampleCount = 16.0f;
+            diskParams = { 1.15f, 0.85f };
             spiralTurns = 7.0f;
             standardDeviation = 6.0;
             break;
         case QualityLevel::ULTRA:
             sampleCount = 32.0f;
+            diskParams = { 1.40f, 0.70f };
             spiralTurns = 14.0f;
             standardDeviation = 4.0;
             break;
@@ -1198,8 +1205,8 @@ FrameGraphId<FrameGraphTexture> PostProcessManager::screenSpaceAmbientOcclusion(
                 materialName = computeBentNormals ? "saoBentNormals" : "sao";
                 aoType = AmbientOcclusionOptions::AmbientOcclusionType::SAO;
 #else
-                if (aoType ==
-                        AmbientOcclusionOptions::AmbientOcclusionType::GTAO) {
+                if (aoType == AmbientOcclusionOptions::AmbientOcclusionType::GTAO ||
+                        aoType == AmbientOcclusionOptions::AmbientOcclusionType::CORTAO) {
                     materialName = computeBentNormals ? "gtaoBentNormals" : "gtao";
                 } else {
                     materialName = computeBentNormals ? "saoBentNormals" : "sao";
@@ -1208,10 +1215,15 @@ FrameGraphId<FrameGraphTexture> PostProcessManager::screenSpaceAmbientOcclusion(
                 auto& material = getPostProcessMaterial(materialName);
 
                 FMaterial* ma = material.getMaterial(mEngine);
-                ma->getPrograms().setConstants({
-                    { "useVisibilityBitmasks", options.gtao.useVisibilityBitmasks },
-                    { "linearThickness", options.gtao.linearThickness },
-                });
+                if (aoType != AmbientOcclusionOptions::AmbientOcclusionType::SAO) {
+                    bool const cortao =
+                            aoType == AmbientOcclusionOptions::AmbientOcclusionType::CORTAO;
+                    ma->getPrograms().setConstants({
+                        { "cortao", cortao },
+                        { "useVisibilityBitmasks", !cortao && options.gtao.useVisibilityBitmasks },
+                        { "linearThickness", !cortao && options.gtao.linearThickness },
+                    });
+                }
 
                 FMaterialInstance* const mi = getMaterialInstance(driver, ma);
 
@@ -1237,6 +1249,11 @@ FrameGraphId<FrameGraphTexture> PostProcessManager::screenSpaceAmbientOcclusion(
                         mi->setParameter("angleIncCosSin", float2{ std::cos(inc), std::sin(inc) });
                         break;
                     }
+                    case AmbientOcclusionOptions::AmbientOcclusionType::CORTAO:
+                        mi->setParameter("cortaoParams", float3{ diskParams, sampleCount });
+                        mi->setParameter("power", options.power);
+                        mi->setParameter("intensity", options.intensity);
+                        break;
                     case AmbientOcclusionOptions::AmbientOcclusionType::GTAO: {
                         const auto sliceCount = static_cast<float>(options.gtao.sampleSliceCount);
                         mi->setParameter("stepsPerSlice",

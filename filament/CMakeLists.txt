@@ -610,6 +610,7 @@ if (NOT FILAMENT_DISABLE_GTAO)
             DEPENDS src/materials/utils/depthUtils.fs
             DEPENDS src/materials/utils/geometry.fs
             DEPENDS src/materials/ssao/gtaoImpl.fs
+            DEPENDS src/materials/ssao/cortaoImpl.fs
             DEPENDS src/materials/ssao/ssctImpl.fs
             APPEND
     )
@@ -621,6 +622,7 @@ if (NOT FILAMENT_DISABLE_GTAO)
             DEPENDS src/materials/utils/depthUtils.fs
             DEPENDS src/materials/utils/geometry.fs
             DEPENDS src/materials/ssao/gtaoImpl.fs
+            DEPENDS src/materials/ssao/cortaoImpl.fs
             DEPENDS src/materials/ssao/ssctImpl.fs
             APPEND
     )

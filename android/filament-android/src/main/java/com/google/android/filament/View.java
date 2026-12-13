@@ -1963,7 +1963,9 @@ public class View {
             /** use Scalable Ambient Occlusion */
             SAO,
             /** use Ground Truth-Based Ambient Occlusion */
-            GTAO;
+            GTAO,
+            /** use Circular Occluder Ray-Traced Ambient Occlusion */
+            CORTAO;
 
             public int toFilamentNative() { return ordinal(); }
         }
@@ -1983,7 +1985,7 @@ public class View {
          * Self-occlusion bias in meters.
          *
          * <p>Use to avoid self-occlusion.
-         * Between 0 and a few mm. No effect when aoType set to GTAO</p>
+         * Between 0 and a few mm. Only used by SAO</p>
          */
         public float bias = 0.0005f;
         /**
@@ -1996,7 +1998,10 @@ public class View {
         public float intensity = 1.0f;
         /** depth distance that constitute an edge for filtering */
         public float bilateralThreshold = 0.05f;
-        /** affects # of samples used for AO and params for filtering */
+        /**
+         * Controls AO sampling and filtering. CORTAO traces 16 rays per pixel against
+         * up to 7, 11, 16 or 32 disks at LOW, MEDIUM, HIGH or ULTRA respectively.
+         */
         @NonNull
         public QualityLevel quality = QualityLevel.LOW;
         /**
@@ -2016,7 +2021,7 @@ public class View {
         /**
          * min angle in radian to consider.
          *
-         * <p>No effect when aoType set to GTAO.</p>
+         * <p>Only used by SAO.</p>
          */
         public float minHorizonAngleRad = 0.0f;
         /** full cone angle in radian, between 0 and pi/2 */

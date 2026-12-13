@@ -93,7 +93,7 @@ option(FILAMENT_SUPPORTS_WEBP_TEXTURES "Enable webp texture support for Filament
 
 # This is to disable GTAO for the short-term while we investigate a way to better manage size increases.
 # On the regular filament build (where size is of less concern), we enable GTAO by default.
-option(FILAMENT_DISABLE_GTAO "Disable GTAO" OFF)
+option(FILAMENT_DISABLE_GTAO "Disable GTAO and CORTAO" OFF)
 
 option(FILAMENT_SUPPORTS_MOTION_VECTORS "Enable motion vectors support" ON)
 
