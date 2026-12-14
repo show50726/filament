@@ -1397,7 +1397,8 @@ Description of the variants:
 - `directionalLighting`, used when a directional light is present in the scene
 - `dynamicLighting`, used when a non-directional light (point, spot, etc.) is present in the scene
 - `shadowReceiver`, used when an object can receive shadows
-- `skinning`, used when an object is animated using GPU skinning
+- `skinning`, used when an object is animated using GPU skinning or vertex morphing. This removes
+  the skinning and morphing code from the material, so such an object is drawn without animation
 - `fog`, used when global fog is applied to the scene
 - `vsm`, used when the View's shadow type is `VSM`, `DPCF` or `PCSS`. This removes the shaders
   that render the shadow maps for these shadow types, so the object must not cast shadows in such
@@ -2546,14 +2547,20 @@ material {
 
 vertex {
     void materialVertex(inout MaterialVertexInputs material) {
-        #if defined(VARIANT_HAS_SKINNING_OR_MORPHING)
-            if ((object_uniforms_flagsChannels & FILAMENT_OBJECT_MORPHING_CUSTOM_BIT) != 0) {
-                morphData2(material.uv0, materialParams_uvMorph);
+        #if defined(MATERIAL_HAS_SKINNING_OR_MORPHING)
+            if (RUNTIME_CONFIG_HAS_SKINNING_OR_MORPHING) {
+                if ((object_uniforms_flagsChannels & FILAMENT_OBJECT_MORPHING_CUSTOM_BIT) != 0) {
+                    morphData2(material.uv0, materialParams_uvMorph);
+                }
             }
         #endif
     }
 }
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use `#if defined(MATERIAL_HAS_SKINNING_OR_MORPHING)` to guard code that requires
+deformation resources. Inside that guard, use `if (RUNTIME_CONFIG_HAS_SKINNING_OR_MORPHING)`
+to run code only for programs specialized for skinning or morphing.
 
 Custom morphing can be combined with standard morphing. Both paths use the same morph target count,
 primitive offset, and weights.
@@ -2571,7 +2578,8 @@ To implement procedural rendering:
 
 !!! Note: Compatibility and requirements
     * **Feature Levels**: Attribute-less rendering requires `featureLevel : 1` or higher. GLES 2.0 (feature level 0) does not support vertex ID query interfaces and is incompatible.
-    * **Skinning and Morphing**: It is incompatible with features that rely on pre-shader vertex processing (such as skinning and morphing).
+    * **Skinning and Morphing**: Attribute-less materials must include `skinning` in `variantFilter`
+      to exclude skinning and morphing code, which requires vertex attributes.
 
 #### Example: Procedural Centered Quad
 
@@ -2583,6 +2591,7 @@ Below is a complete, working example demonstrating how to render a textured quad
 material {
     name : ProceduralQuad,
     shadingModel : unlit,
+    variantFilter : [ skinning ],
     culling : none,
     parameters : [
         {
@@ -3184,7 +3193,8 @@ variants:
 - `directionalLighting`, used when a directional light is present in the scene
 - `dynamicLighting`, used when a non-directional light (point, spot, etc.) is present in the scene
 - `shadowReceiver`, used when an object can receive shadows
-- `skinning`, used when an object is animated using GPU skinning or vertex morphing
+- `skinning`, used when an object is animated using GPU skinning or vertex morphing. This removes
+  the skinning and morphing code from the material, so such an object is drawn without animation
 - `fog`, used when global fog is applied to the scene
 - `vsm`, used when the View's shadow type is `VSM`, `DPCF` or `PCSS`. This removes the shaders
   that render the shadow maps for these shadow types, so the object must not cast shadows in such

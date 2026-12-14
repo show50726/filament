@@ -35,6 +35,7 @@
 #include <filament/IndexBuffer.h>
 #include <filament/Material.h>
 #include <filament/MaterialInstance.h>
+#include <filament/MorphTargetBuffer.h>
 #include <filament/RenderableManager.h>
 #include <filament/Scene.h>
 #include <filament/TransformManager.h>
@@ -47,6 +48,7 @@
 #include <backend/DescriptorSetOffsetArray.h>
 #include <backend/DriverEnums.h>
 #include <backend/Handle.h>
+#include <backend/PipelineState.h>
 
 #include <utils/bitset.h>
 #include <utils/Entity.h>
@@ -65,6 +67,7 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <variant>
 #include <vector>
 
 namespace {
@@ -167,6 +170,22 @@ public:
         draws.push_back({ indexOffset, indexCount, instanceCount });
     }
 
+    void bindPipeline(PipelineState const&) {
+        pipelineBindCount++;
+    }
+
+    struct Push {
+        size_t drawIndex;
+        size_t pipelineBindCount;
+        ShaderStage stage;
+        uint8_t index;
+        PushConstantVariant value;
+    };
+
+    void setPushConstant(ShaderStage stage, uint8_t index, PushConstantVariant value) {
+        pushes.push_back({ draws.size(), pipelineBindCount, stage, index, value });
+    }
+
     void resetSpyRecords() {
         createdBuffers.clear();
         uploads.clear();
@@ -174,6 +193,8 @@ public:
         descriptorTextureUpdates.clear();
         descriptorBinds.clear();
         draws.clear();
+        pipelineBindCount = 0;
+        pushes.clear();
     }
 
     std::vector<CreatedBuffer> createdBuffers;
@@ -182,6 +203,8 @@ public:
     std::vector<DescriptorTextureUpdate> descriptorTextureUpdates;
     std::vector<DescriptorBind> descriptorBinds;
     std::vector<IndexedDraw> draws;
+    size_t pipelineBindCount = 0;
+    std::vector<Push> pushes;
 };
 
 class RenderPassAutoInstancingTest : public ::testing::Test {
@@ -259,6 +282,7 @@ protected:
         mEngine->destroy(mScene);
         mEngine->destroy(mVertexBuffer);
         mEngine->destroy(mIndexBuffer);
+        mEngine->destroy(mMorphTargetBuffer);
         mEngine->destroy(mMaterial);
 
         flushAndExecute();
@@ -274,21 +298,26 @@ protected:
         return mi;
     }
 
-    Entity addRenderable(MaterialInstance* mi, float xTranslation) {
+    Entity addRenderable(MaterialInstance* mi, float xTranslation, size_t boneCount = 0,
+            size_t morphingOffset = 0) {
         Entity const e = EntityManager::get().create();
         mEntities.push_back(e);
 
         TransformManager& tcm = mEngine->getTransformManager();
         tcm.create(e, {}, mat4f::translation(float3{ xTranslation, 0.0f, 0.0f }));
 
-        RenderableManager::Builder(1)
-                .boundingBox({ { 0.0f, 0.0f, 0.0f }, { 0.5f, 0.5f, 0.5f } })
+        RenderableManager::Builder builder(1);
+        if (mMorphTargetBuffer && morphingOffset) {
+            builder.morphing(mMorphTargetBuffer).morphing(0, 0, morphingOffset);
+        }
+        builder.boundingBox({ { 0.0f, 0.0f, 0.0f }, { 0.5f, 0.5f, 0.5f } })
                 .material(0, mi)
                 .geometry(0, RenderableManager::PrimitiveType::TRIANGLES,
                         mVertexBuffer, mIndexBuffer, 0, 3)
                 .culling(false)
                 .receiveShadows(false)
                 .castShadows(false)
+                .skinning(boneCount)
                 .build(*mEngine, e);
 
         mScene->addEntity(e);
@@ -385,6 +414,7 @@ protected:
     IndexBuffer* mIndexBuffer = nullptr;
     Material const* mMaterial = nullptr;
     std::vector<MaterialInstance*> mMaterialInstances;
+    MorphTargetBuffer* mMorphTargetBuffer = nullptr;
     std::vector<Entity> mEntities;
 };
 
@@ -675,4 +705,105 @@ TEST_F(RenderPassAutoInstancingTest, DepthCommandsDropColorSpecializations) {
     ASSERT_EQ(std::distance(pass.begin(), pass.end()), 1);
     EXPECT_EQ(pass.begin()->info.instanceCount, 2u);
     EXPECT_EQ(pass.begin()->info.dynamicSpecConstKey.key, 0u);
+}
+
+// Skinning selects a specialization of the same variant, in the color and depth passes alike.
+TEST_F(RenderPassAutoInstancingTest, SkinningIsSpecializedPerRenderable) {
+    MaterialInstance* const sharedMi = createMaterialInstance();
+    addRenderable(sharedMi, 1.0f);
+    addRenderable(sharedMi, 2.0f, 4);
+
+    Range<uint32_t> const vr = prepareScene();
+    auto const check = [](RenderPass const& pass) {
+        ASSERT_EQ(std::distance(pass.begin(), pass.end()), 2);
+        // Both renderables are at the same depth, so the skinning bit decides the order.
+        RenderPass::Command const& rigid = pass.begin()[0];
+        RenderPass::Command const& skinned = pass.begin()[1];
+        EXPECT_FALSE(rigid.info.dynamicSpecConstKey.hasSkinningOrMorphing());
+        EXPECT_TRUE(skinned.info.dynamicSpecConstKey.hasSkinningOrMorphing());
+        EXPECT_EQ(rigid.info.materialVariant, skinned.info.materialVariant);
+        EXPECT_EQ(rigid.key & RenderPass::MATERIAL_SKINNING_MASK, 0u);
+        EXPECT_NE(skinned.key & RenderPass::MATERIAL_SKINNING_MASK, 0u);
+    };
+    {
+        SCOPED_TRACE("depth");
+        check(buildDepthPass(vr));
+    }
+    {
+        SCOPED_TRACE("color");
+        check(buildColorPass(vr, 0, {}));
+    }
+}
+
+// A program with the skinning code references the push constant even without the skinning
+// specialization.
+TEST_F(RenderPassAutoInstancingTest, PushConstantIsSetForEveryProgramWithSkinningCode) {
+    for (size_t i = 0; i < 3; ++i) {
+        addRenderable(createMaterialInstance(), float(i));
+    }
+    for (size_t i = 0; i < 2; ++i) {
+        addRenderable(createMaterialInstance(), float(10 + i), 4);
+    }
+
+    Range<uint32_t> const vr = prepareScene();
+    flushAndExecute();
+    mSpyDriver.resetSpyRecords();
+
+    RenderPass pass = buildDepthPass(vr);
+    ASSERT_EQ(std::distance(pass.begin(), pass.end()), 5);
+    pass.finalize(*mFEngine, mDriverApi);
+    RenderPass::Executor const executor = pass.getExecutor();
+    executor.execute(*mFEngine, mDriverApi);
+    flushAndExecute();
+
+    EXPECT_EQ(mSpyDriver.draws.size(), 5u);
+    // One program per skinning state.
+    EXPECT_EQ(mSpyDriver.pipelineBindCount, 2u);
+    // Once for the rigid draws' pipeline, and for each skinned draw.
+    EXPECT_EQ(mSpyDriver.pushes.size(), 3u);
+}
+
+TEST_F(RenderPassAutoInstancingTest, MorphingOffsetUpdatesWithinAndAcrossPipelines) {
+    mEngine->setAutomaticInstancingEnabled(false);
+    mMorphTargetBuffer = MorphTargetBuffer::Builder().vertexCount(131).count(1).build(*mEngine);
+    ASSERT_NE(nullptr, mMorphTargetBuffer);
+    MaterialInstance* const mi = createMaterialInstance();
+    auto& rm = mEngine->getRenderableManager();
+    constexpr uint32_t offsets[] = { 0, 0, 32, 128, 0 };
+    for (uint8_t i = 0; i < 5; ++i) {
+        Entity const e = addRenderable(mi, float(i), 0, offsets[i]);
+        // Priority sorts before the skinning specialization.
+        rm.setPriority(rm.getInstance(e), i);
+    }
+
+    Range<uint32_t> const vr = prepareScene();
+    flushAndExecute();
+    mSpyDriver.resetSpyRecords();
+    RenderPass pass = buildDepthPass(vr);
+    ASSERT_EQ(5, std::distance(pass.begin(), pass.end()));
+    for (size_t i = 0; i < 5; ++i) {
+        auto const& info = pass.begin()[i].info;
+        ASSERT_EQ(offsets[i] != 0, info.dynamicSpecConstKey.hasSkinningOrMorphing());
+        ASSERT_EQ(offsets[i], info.morphingOffset);
+    }
+    pass.finalize(*mFEngine, mDriverApi);
+    pass.getExecutor().execute(*mFEngine, mDriverApi);
+    flushAndExecute();
+
+    ASSERT_EQ(5u, mSpyDriver.draws.size());
+    EXPECT_EQ(3u, mSpyDriver.pipelineBindCount);
+    ASSERT_EQ(4u, mSpyDriver.pushes.size());
+    constexpr size_t drawIndices[] = { 0, 2, 3, 4 };
+    constexpr size_t pipelineBinds[] = { 1, 2, 2, 3 };
+    for (size_t i = 0; i < 4; ++i) {
+        SCOPED_TRACE(i);
+        auto const& push = mSpyDriver.pushes[i];
+        EXPECT_EQ(drawIndices[i], push.drawIndex);
+        EXPECT_EQ(pipelineBinds[i], push.pipelineBindCount);
+        EXPECT_EQ(ShaderStage::VERTEX, push.stage);
+        EXPECT_EQ(+PushConstantIds::MORPHING_BUFFER_OFFSET, push.index);
+        auto const* value = std::get_if<int32_t>(&push.value);
+        ASSERT_NE(nullptr, value);
+        EXPECT_EQ(int32_t(offsets[drawIndices[i]]), *value);
+    }
 }

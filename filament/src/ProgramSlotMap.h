@@ -39,8 +39,7 @@ namespace filament {
 // allows for it. This keeps the cache dense, and adding a specialization constant bit only grows
 // it by the combinations that actually use that bit, instead of doubling it.
 //
-// The mapping is a single lookup in a [variant][specKey] table (~2 KiB, owned by
-// MaterialDefinition), so it stays as cheap as concatenating the key bits.
+// Mapping a pair takes a single lookup in MaterialDefinition's [variant][specKey] table.
 class ProgramSlotMap {
 public:
     using Index = uint32_t;

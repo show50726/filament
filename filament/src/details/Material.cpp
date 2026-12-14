@@ -254,8 +254,6 @@ bool FMaterial::isValidProgram(Variant const variant, DynamicSpecConstKey const 
 }
 
 bool FMaterial::computeHasMotionVectorsVariant() const noexcept {
-    // The SKN permutation isn't checked separately: it can only be missing with the `skinning`
-    // variant filter, and such materials already can't render skinned geometry in any pass.
     return mDefinition.hasSurfaceVariants() &&
            isValidProgram(Variant{ Variant::SPECIAL_MOT_VARIANT }, DynamicSpecConstKey{},
                    mEngine.getShaderModel(), mEngine.isStereoSupported());

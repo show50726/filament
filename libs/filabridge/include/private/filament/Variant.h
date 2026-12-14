@@ -61,6 +61,9 @@ struct Variant {
     // Note that public UserVariantFilterBit keeps the old 8-bit values for API compatibility.
     // Public MOTION_VECTORS (0x100) is translated to the internal MOT encoding below.
     //
+    // Note: SKN is being turned into a specialization constant
+    // (RUNTIME_CONFIG_HAS_SKINNING_OR_MORPHING), filterVariant() always removes it.
+    //
     // Standard variants:
     //                            +-----+-----+-----+-----+-----+
     //                            | S2D |  0  |  0  | SKN | STE |   8
@@ -231,6 +234,10 @@ struct Variant {
     }
 
     static constexpr Variant filterVariant(Variant variant, bool isLit) noexcept {
+        // filter SKN out since it's turned into spec constant
+        // TODO: Remove this after SKN is fully transferred to spec constant
+        variant.key &= ~SKN;
+
         if (isSSRVariant(variant) || isValidDepthVariant(variant)) {
             return variant;
         }

@@ -123,7 +123,7 @@ private:
             const utils::CString& shader, size_t lineOffset) noexcept;
 
     static bool hasSkinningOrMorphing(
-            filament::Variant variant,
+            filament::UserVariantFilterMask variantFilter,
             MaterialBuilder::FeatureLevel featureLevel) noexcept;
 
     static bool hasStereo(

@@ -180,8 +180,8 @@ TEST(ProgramSlotMap, EveryRequestableProgramHasASlot) {
 
 TEST(ProgramSlotMap, HasTheExpectedSize) {
     // Update when the variants or the specialization keys change:
-    //   lit:    8 standard variants x 24 keys + 2 SSR + 14 depth = 208
-    //   unlit:  4 standard variants x  2 keys + 2 SSR + 14 depth =  24
+    //   lit:    4 standard variants x 48 keys + (1 SSR + 7 depth) x 2 keys = 208
+    //   unlit:  2 standard variants x  4 keys + (1 SSR + 7 depth) x 2 keys =  24
     EXPECT_EQ(makeSlotMap(MaterialDomain::SURFACE, true).size(), 208u);
     EXPECT_EQ(makeSlotMap(MaterialDomain::SURFACE, false).size(), 24u);
     EXPECT_EQ(makeSlotMap(MaterialDomain::POST_PROCESS, false).size(),
@@ -189,16 +189,19 @@ TEST(ProgramSlotMap, HasTheExpectedSize) {
     EXPECT_EQ(makeSlotMap(MaterialDomain::COMPUTE, false).size(), 1u);
 }
 
-TEST(ProgramSlotMap, DepthIgnoresUnsupportedSpecialization) {
-    // A key a depth variant can't have must collapse onto the slot of its filtered key.
+TEST(ProgramSlotMap, DepthSlotOnlyDependsOnSkinning) {
+    DynamicSpecConstKey skinning;
+    skinning.setSkinningOrMorphing(true);
     for (bool const isLit : { true, false }) {
         ProgramSlotMap const slotMap = makeSlotMap(MaterialDomain::SURFACE, isLit);
         for (Variant const variant : VariantUtils::getDepthVariants()) {
+            uint32_t const rigidSlot = slotMap.map(variant, DynamicSpecConstKey{});
+            uint32_t const skinnedSlot = slotMap.map(variant, skinning);
+            EXPECT_NE(rigidSlot, skinnedSlot) << "variant=" << +variant.key;
             for (uint16_t key = 0; key < DYNAMIC_SPEC_CONST_KEY_COUNT; ++key) {
-                DynamicSpecConstKey const filtered = DynamicSpecConstKey::filterProgramSpecKey(
-                        variant, DynamicSpecConstKey{ key }, MaterialDomain::SURFACE, isLit);
-                EXPECT_EQ(slotMap.map(variant, DynamicSpecConstKey{ key }),
-                        slotMap.map(variant, filtered))
+                DynamicSpecConstKey const specKey{ key };
+                EXPECT_EQ(slotMap.map(variant, specKey),
+                        specKey.hasSkinningOrMorphing() ? skinnedSlot : rigidSlot)
                         << "variant=" << +variant.key << " specKey=" << key;
             }
         }
@@ -293,13 +296,12 @@ TEST(LocalProgramCacheRegressionDeathTest, SurfaceVariantOnPostProcessMaterialIs
     ProgramSlotMap const& slotMap = downcast(material)->getDefinition().getProgramSlotMap();
     ASSERT_EQ(programs.getPrograms().size(), slotMap.size());
 
-    // 4. RenderPass::setupColorCommand() builds a surface variant for a renderable and
-    //    RenderPass::instanceify() feeds it to prepareProgram(). A skinned renderable is about as
-    //    ordinary as it gets, and it has no slot in the cache.
+    // 4. The depth passes build a depth variant for every renderable and RenderPass feeds it to
+    //    prepareProgram(). It has no slot in the cache.
     Variant variant{};
-    variant.key = Variant::SKN;
+    variant.key = Variant::DEP;
     ASSERT_FALSE(slotMap.hasSlot(variant, DynamicSpecConstKey{ 0 }))
-            << "SKN must not have a slot in the post-process cache, otherwise this test proves "
+            << "DEP must not have a slot in the post-process cache, otherwise this test proves "
                "nothing; pick a surface-only bit if the variant layout changes";
 
     // The Engine owns worker threads, and the default "fast" style forks without exec, which is

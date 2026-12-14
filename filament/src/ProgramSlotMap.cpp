@@ -50,7 +50,7 @@ ProgramSlotMap::ProgramSlotMap(Slice<const Variant> const variants,
             return; // already in the slot map (specKey 0 is always valid)
         }
 
-        DynamicSpecConstKey::ValidKeys const keys =
+        DynamicSpecConstKey::ValidKeys const& keys =
                 DynamicSpecConstKey::getValidKeys(variant, materialDomain, isVariantLit);
         assert_invariant(keys.size > 0);
 

@@ -6,5 +6,14 @@
 appropriate header in [RELEASE_NOTES.md](./RELEASE_NOTES.md).
 
 ## Release notes for next branch cut
+- filamat: convert SKN (skinning and morphing) variant into a specialization constant. [⚠️ **Recompile Materials**]
+- materials: `variantFilter: [skinning]` now removes the skinning and morphing code instead of
+  shaders. Skinned or morphed renderables using such a material are drawn without animation
+  instead of failing with a missing variant
+- materials: attribute-less materials now require `variantFilter: [skinning]`. Add `skinning` to
+  any existing filter list and recompile the affected materials.
+- materials: `MATERIAL_HAS_SKINNING_OR_MORPHING` replaces `VARIANT_HAS_SKINNING_OR_MORPHING`.
+  The old macro is no longer defined. Inside the new guard, use
+  `if (RUNTIME_CONFIG_HAS_SKINNING_OR_MORPHING)` to check the current program.
 - android: the Filament AARs no longer require apps to compile against API 37 (`minCompileSdk` is
   now 21 in their AAR metadata) (#10929)

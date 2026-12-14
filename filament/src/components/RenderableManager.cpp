@@ -73,6 +73,20 @@ namespace {
 // Maximum number of draw instances of a renderable when not using an InstanceBuffer.
 constexpr size_t MAX_INSTANCE_COUNT = 32767u;
 
+#ifndef NDEBUG
+void warnIfSkinningFiltered(FMaterial const &material, Entity const entity,
+                            size_t const primitive) {
+  if (material.getDefinition().variantFilterMask &
+      UserVariantFilterMask(UserVariantFilterBit::SKINNING)) {
+    LOG(WARNING)
+        << "[entity=" << entity.getId() << ", primitive @ " << primitive
+        << "] Material \"" << material.getName().c_str_safe()
+        << "\" filters out skinning. This primitive will be drawn without "
+           "skinning or morphing.";
+  }
+}
+#endif
+
 RenderableManager::Builder::MorphType morphTargetBufferToBuildType(
         const MorphTargetBuffer* const buffer, size_t const morphTargetCount) {
     using MorphType = RenderableManager::Builder::MorphType;
@@ -535,6 +549,12 @@ RenderableManager::Builder::Result RenderableManager::Builder::build(Engine& eng
                 ? downcast(entry.materialInstance->getMaterial())
                 : downcast(engine.getDefaultMaterial());
 
+#ifndef NDEBUG
+        if (mImpl->mSkinningBoneCount || mImpl->mMorphTargetCount) {
+            warnIfSkinningFiltered(*material, entity, i);
+        }
+#endif
+
         // primitives without vertices will be ignored. Note that a null index buffer is valid
         // for attribute-less / non-indexed rendering and should NOT cause the primitive to be
         // dropped here.
@@ -862,6 +882,11 @@ void FRenderableManager::setMaterialInstanceAt(Instance const instance, uint8_t 
                     << uint8_t(material->getFeatureLevel())
                     << " which is not supported by this Engine";
 
+#ifndef NDEBUG
+            if (getSkinning(instance).skinning || getMorphTargetCount(instance)) {
+                warnIfSkinningFiltered(*material, getEntity(instance), primitiveIndex);
+            }
+#endif
             primitives[primitiveIndex].setMaterialInstance(mi);
             AttributeBitset const required = material->getRequiredAttributes();
             AttributeBitset const declared = primitives[primitiveIndex].getEnabledAttributes();

@@ -383,6 +383,8 @@ MaterialDefinition::MaterialDefinition(FEngine& engine,
             mMaterialParser->hasShader(engine.getShaderModel(),
                     Variant{ Variant::S2D }, ShaderStage::FRAGMENT);
 
+    isEssl1 = mMaterialParser->getShaderLanguage() == ShaderLanguage::ESSL1;
+
     updateProgramKeyMasks();
 }
 
@@ -401,21 +403,23 @@ void MaterialDefinition::updateProgramKeyMasks() noexcept {
     }
     Key::type_t const shadowReceiver =
             isLit && isShadowReceiverSupported() ? Key::SHADOW_RECEIVER : Key::type_t(0);
+    Key::type_t const skinning =
+            isSkinningSupported() ? Key::SKINNING_OR_MORPHING : Key::type_t(0);
 
     // Unlit materials have no lighting variants.
-    Variant::type_t const variant =
-            isVariantLit ? Variant::type_t(~0u) : Variant::UNLIT_MASK;
+    Variant::type_t const variant = isVariantLit ? Variant::type_t(~0u) : Variant::UNLIT_MASK;
 
-    // Depth and SSR variants keep their variant and take no dynamic spec constants.
-    programKeyMasks[0] = { Variant::type_t(~0u), 0 };
-    programKeyMasks[1] = { variant, Key::type_t(specKey | shadowReceiver) };
+    // Depth and SSR variants keep their variant and only take the skinning spec constant.
+    programKeyMasks[0] = { Variant::type_t(~0u), skinning };
+    programKeyMasks[1] = { variant, Key::type_t(specKey | shadowReceiver | skinning) };
     programKeyMasks[2] = programKeyMasks[1];
     if (!isShadowSampler2DSupported()) {
         // Fall back to the regular program without shadows (ESSL 1.0).
-        programKeyMasks[2] = { Variant::type_t(variant & ~Variant::S2D), specKey };
+        programKeyMasks[2] = { Variant::type_t(variant & ~Variant::S2D),
+                               Key::type_t(specKey | skinning) };
     } else if (!isVsmSupported()) {
         // S2D programs compiled with variantFilter: [vsm] have no shadowing code.
-        programKeyMasks[2].specKey = specKey;
+        programKeyMasks[2].specKey = Key::type_t(specKey | skinning);
     }
 }
 
@@ -703,6 +707,9 @@ void MaterialDefinition::processSpecializationConstants(FEngine& engine) {
 
     specializationConstants[CONFIG_MAX_RESERVED_SPEC_CONSTANTS +
             +DynamicSpecializationConstants::RUNTIME_CONFIG_HAS_SHADOWING] = false;
+
+    specializationConstants[CONFIG_MAX_RESERVED_SPEC_CONSTANTS +
+            +DynamicSpecializationConstants::RUNTIME_CONFIG_HAS_SKINNING_OR_MORPHING] = false;
 
     // Initialize the rest of the reserved constants with a dummy value.
     for (size_t i = CONFIG_NEXT_RESERVED_SPEC_CONSTANT; i < CONFIG_MAX_RESERVED_SPEC_CONSTANTS;
@@ -1008,6 +1015,9 @@ Program MaterialDefinition::getProgramWithVariants(FEngine const& engine,
     constants[CONFIG_MAX_RESERVED_SPEC_CONSTANTS +
               +DynamicSpecializationConstants::RUNTIME_CONFIG_HAS_FOG] =
             specialization.specKey.hasFog();
+    constants[CONFIG_MAX_RESERVED_SPEC_CONSTANTS +
+              +DynamicSpecializationConstants::RUNTIME_CONFIG_HAS_SKINNING_OR_MORPHING] =
+            specialization.specKey.hasSkinningOrMorphing();
 
     program.specializationConstants(std::move(constants));
 
@@ -1075,39 +1085,43 @@ void MaterialDefinition::acquirePrograms(FEngine& engine,
                 Workaround::DISABLE_DEPTH_PRECACHE_FOR_DEFAULT_MATERIAL))) {
         // Precache depth programs.
         for (auto variant: getDepthVariants()) {
-            DynamicSpecConstKey const specKey{0};
-            if (UTILS_LIKELY(isValidProgram(variant, specKey, shaderModel,
-                        isStereoSupported))) {
-                specialization.variant = variant;
-                specialization.specKey = specKey;
-                LocalProgramCache::CacheKey mappedKey = slotMap.map(variant, specKey);
-                // Motion vectors programs are only needed by Views that enable motion vectors,
-                // they're compiled lazily (or by warm-up), never at engine init.
-                bool const precache = !isMotionVectorsVariant(variant);
-                if (useCache) {
-                    Handle<HwProgram> const program = UTILS_LIKELY(precache)
-                            ? materialCache.getOrAcquireProgram(engine, specialization, *this,
-                                    parser, CompilerPriorityQueue::HIGH, false)
-                            : materialCache.acquireProgram(specialization);
-                    if (program) {
-                        programCache[mappedKey] = program;
+            specialization.variant = variant;
+            for (auto const specKey: DynamicSpecConstKey::getValidKeys(variant,
+                    materialDomain, isVariantLit)) {
+                if (UTILS_LIKELY(isValidProgram(variant, specKey, shaderModel,
+                            isStereoSupported))) {
+                    specialization.specKey = specKey;
+                    LocalProgramCache::CacheKey mappedKey = slotMap.map(variant, specKey);
+                    // Motion vectors programs are only needed by Views that enable motion vectors,
+                    // they're compiled lazily (or by warm-up), never at engine init.
+                    bool const precache = !isMotionVectorsVariant(variant);
+                    if (useCache) {
+                        Handle<HwProgram> const program = UTILS_LIKELY(precache)
+                                ? materialCache.getOrAcquireProgram(engine, specialization, *this,
+                                        parser, CompilerPriorityQueue::HIGH, false)
+                                : materialCache.acquireProgram(specialization);
+                        if (program) {
+                            programCache[mappedKey] = program;
+                        }
+                    } else if (UTILS_LIKELY(precache)) {
+                        programCache[mappedKey] = compileProgram(engine, parser,
+                                specialization, CompilerPriorityQueue::HIGH);
                     }
-                } else if (UTILS_LIKELY(precache)) {
-                    programCache[mappedKey] = compileProgram(engine, parser,
-                            specialization, CompilerPriorityQueue::HIGH);
                 }
             }
         }
     } else if (useCache) {
         // Don't precache depth programs, but acquire them.
         for (auto variant: getDepthVariants()) {
-            DynamicSpecConstKey const specKey{ 0 };
-            if (UTILS_LIKELY(isValidProgram(variant, specKey, shaderModel,
-                        isStereoSupported))) {
-                specialization.variant = variant;
-                specialization.specKey = specKey;
-                if (Handle<HwProgram> program = materialCache.acquireProgram(specialization)) {
-                    programCache[slotMap.map(variant, specKey)] = program;
+            specialization.variant = variant;
+            for (auto const specKey: DynamicSpecConstKey::getValidKeys(variant,
+                    materialDomain, isVariantLit)) {
+                if (UTILS_LIKELY(isValidProgram(variant, specKey, shaderModel,
+                            isStereoSupported))) {
+                    specialization.specKey = specKey;
+                    if (Handle<HwProgram> program = materialCache.acquireProgram(specialization)) {
+                        programCache[slotMap.map(variant, specKey)] = program;
+                    }
                 }
             }
         }
@@ -1152,17 +1166,19 @@ void MaterialDefinition::releasePrograms(FEngine& engine,
     // Only destroy depth programs owned by this material; shared depth
     // variants borrow their HwProgram from the default material.
     for (auto variant: getDepthVariants()) {
-        DynamicSpecConstKey const specKey{ 0 };
-        if (UTILS_LIKELY(isValidProgram(variant, specKey, shaderModel, isStereoSupported))) {
-            Handle<HwProgram>& program = programCache[slotMap.map(variant, specKey)];
-            if (useCache) {
-                specialization.variant = variant;
-                specialization.specKey = specKey;
-                materialCache.releaseProgram(engine, specialization);
-            } else if (!isSharedVariant(variant, isDefaultMaterial) && program) {
-                engine.getDriverApi().destroyProgram(program);
+        for (auto const specKey: DynamicSpecConstKey::getValidKeys(variant,
+                materialDomain, isVariantLit)) {
+            if (UTILS_LIKELY(isValidProgram(variant, specKey, shaderModel, isStereoSupported))) {
+                Handle<HwProgram>& program = programCache[slotMap.map(variant, specKey)];
+                if (useCache) {
+                    specialization.variant = variant;
+                    specialization.specKey = specKey;
+                    materialCache.releaseProgram(engine, specialization);
+                } else if (!isSharedVariant(variant, isDefaultMaterial) && program) {
+                    engine.getDriverApi().destroyProgram(program);
+                }
+                program.clear();
             }
-            program.clear();
         }
     }
 }

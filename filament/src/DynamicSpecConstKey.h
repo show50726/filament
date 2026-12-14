@@ -43,6 +43,7 @@ struct DynamicSpecConstKey {
     static constexpr type_t DIRECTIONAL_LIGHTING = 0x4;
     static constexpr type_t FOG = 0x8;
     static constexpr type_t SHADOW_RECEIVER = 0x10;
+    static constexpr type_t SKINNING_OR_MORPHING = 0x20;
 
     constexpr bool operator==(DynamicSpecConstKey rhs) const noexcept {
         return key == rhs.key;
@@ -104,6 +105,14 @@ struct DynamicSpecConstKey {
         key = (key & ~SHADOW_RECEIVER) | (v ? SHADOW_RECEIVER : type_t(0));
     }
 
+    constexpr bool hasSkinningOrMorphing() const noexcept {
+        return key & SKINNING_OR_MORPHING;
+    }
+
+    constexpr void setSkinningOrMorphing(bool v) noexcept {
+        key = (key & ~SKINNING_OR_MORPHING) | (v ? SKINNING_OR_MORPHING : type_t(0));
+    }
+
     static constexpr DynamicSpecConstKey filterUserVariant(
             DynamicSpecConstKey key, UserVariantFilterMask filterMask) noexcept {
         if (filterMask & uint32_t(UserVariantFilterBit::DYNAMIC_LIGHTING)) {
@@ -118,6 +127,9 @@ struct DynamicSpecConstKey {
         }
         if (filterMask & uint32_t(UserVariantFilterBit::SHADOW_RECEIVER)) {
             key.setShadowReceiver(false);
+        }
+        if (filterMask & uint32_t(UserVariantFilterBit::SKINNING)) {
+            key.setSkinningOrMorphing(false);
         }
         return key;
     }
@@ -156,6 +168,12 @@ struct DynamicSpecConstKey {
                !Variant::isValidDepthVariant(variant) && !Variant::isSSRVariant(variant);
     }
 
+    static constexpr bool canSupportSkinningOrMorphing(Variant const /*variant*/,
+        MaterialDomain const materialDomain, bool const /*isLit*/) noexcept {
+        // Unlike the other bits, this one applies to depth and SSR variants too.
+        return materialDomain == MaterialDomain::SURFACE;
+    }
+
     // Clears the specKey bits that are meaningless for this kind of program, based only on the
     // variant, material domain and lighting model (e.g. no fog on depth/SSR variants).
     // This doesn't know about a specific material: when one is available, use
@@ -181,6 +199,9 @@ struct DynamicSpecConstKey {
         if (!canSupportShadowReceiver(variant, materialDomain, isLit)) {
             specKey.setShadowReceiver(false);
         }
+        if (!canSupportSkinningOrMorphing(variant, materialDomain, isLit)) {
+            specKey.setSkinningOrMorphing(false);
+        }
         return specKey;
     }
 
@@ -194,7 +215,7 @@ struct DynamicSpecConstKey {
 
     struct ValidKeys;
 
-    [[nodiscard]] static constexpr ValidKeys getValidKeys(Variant const variant,
+    [[nodiscard]] static constexpr ValidKeys const& getValidKeys(Variant const variant,
             MaterialDomain const materialDomain, bool const isLit) noexcept;
 };
 
@@ -206,16 +227,41 @@ struct DynamicSpecConstKey::ValidKeys {
     constexpr DynamicSpecConstKey const* end() const noexcept { return keys.data() + size; }
 };
 
-inline constexpr DynamicSpecConstKey::ValidKeys DynamicSpecConstKey::getValidKeys(
+namespace details {
+
+constexpr DynamicSpecConstKey::ValidKeys makeValidKeys(
         Variant const variant, MaterialDomain const materialDomain, bool const isLit) noexcept {
-    ValidKeys result{};
+    DynamicSpecConstKey::ValidKeys result{};
     for (size_t i = 0; i < DYNAMIC_SPEC_CONST_KEY_COUNT; ++i) {
-        DynamicSpecConstKey const specKey{ static_cast<type_t>(i) };
-        if (isValidProgramSpecKey(variant, specKey, materialDomain, isLit)) {
+        DynamicSpecConstKey const specKey{ static_cast<DynamicSpecConstKey::type_t>(i) };
+        if (DynamicSpecConstKey::isValidProgramSpecKey(variant, specKey, materialDomain, isLit)) {
             result.keys[result.size++] = specKey;
         }
     }
     return result;
+}
+
+// Variants in each group share the same valid keys. makeValidKeys() builds each table at
+// compile time so getValidKeys() can select one without checking every possible key.
+inline constexpr auto NON_SURFACE_KEYS = makeValidKeys({}, MaterialDomain::POST_PROCESS, false);
+inline constexpr auto DEPTH_AND_SSR_KEYS =
+        makeValidKeys(Variant{ Variant::DEP }, MaterialDomain::SURFACE, false);
+inline constexpr auto COLOR_KEYS = std::array{
+    makeValidKeys({}, MaterialDomain::SURFACE, false),
+    makeValidKeys({}, MaterialDomain::SURFACE, true)
+};
+
+} // namespace details
+
+inline constexpr DynamicSpecConstKey::ValidKeys const& DynamicSpecConstKey::getValidKeys(
+        Variant const variant, MaterialDomain const materialDomain, bool const isLit) noexcept {
+    if (materialDomain != MaterialDomain::SURFACE) {
+        return details::NON_SURFACE_KEYS;
+    }
+    if (Variant::isValidDepthVariant(variant) || Variant::isSSRVariant(variant)) {
+        return details::DEPTH_AND_SSR_KEYS;
+    }
+    return details::COLOR_KEYS[isLit];
 }
 
 } // namespace filament

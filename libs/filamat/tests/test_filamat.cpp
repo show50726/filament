@@ -1847,7 +1847,7 @@ TEST_F(MaterialCompiler, MetalDynamicBufferOffsets) {
     filaflat::ShaderContent mslContent;
     ASSERT_TRUE(extractShader(pkg, filamat::ChunkType::MaterialMetal,
             filamat::ChunkType::DictionaryText, ShaderModel::MOBILE,
-            filament::Variant(filament::Variant::SKN), ShaderStage::VERTEX, mslContent));
+            filament::Variant{}, ShaderStage::VERTEX, mslContent));
 
     std::string const msl(reinterpret_cast<char const*>(mslContent.data()), mslContent.size());
 
@@ -1873,33 +1873,65 @@ TEST_F(MaterialCompiler, MetalDynamicBufferOffsets) {
     }
 }
 
+// An unused specialization constant doesn't survive SPIR-V optimization.
+static bool declaresSpecConstant(filaflat::ShaderContent const& content, uint32_t const specId) {
+    constexpr size_t HEADER_SIZE = 5;
+    uint32_t const* const words = reinterpret_cast<uint32_t const*>(content.data());
+    size_t const wordCount = content.size() / sizeof(uint32_t);
+    for (size_t i = HEADER_SIZE; i < wordCount;) {
+        uint32_t const instLen = words[i] >> 16;
+        uint32_t const op = words[i] & 0xFFFF;
+        if (instLen == 0 || i + instLen > wordCount) {
+            break;
+        }
+        if (op == spv::Op::OpDecorate && instLen >= 4 &&
+                words[i + 2] == spv::Decoration::DecorationSpecId &&
+                words[i + 3] == specId) {
+            return true;
+        }
+        i += instLen;
+    }
+    return false;
+}
+
+// Vertex attributes carry Location; built-in inputs (e.g. VertexIndex) use BuiltIn.
+static bool hasLocationInputVariable(filaflat::ShaderContent const& content) {
+    constexpr size_t HEADER_SIZE = 5;
+    uint32_t const* const words = reinterpret_cast<uint32_t const*>(content.data());
+    size_t const wordCount = content.size() / sizeof(uint32_t);
+    std::vector<uint32_t> locationDecoratedIds;
+    std::vector<uint32_t> inputVarIds;
+    for (size_t i = HEADER_SIZE; i < wordCount;) {
+        uint32_t const instLen = words[i] >> 16;
+        uint32_t const op = words[i] & 0xFFFF;
+        if (instLen == 0 || i + instLen > wordCount) {
+            break;
+        }
+        if (op == spv::Op::OpDecorate && instLen >= 4 &&
+                words[i + 2] == spv::Decoration::DecorationLocation) {
+            locationDecoratedIds.push_back(words[i + 1]);
+        } else if (op == spv::Op::OpVariable && instLen >= 4 &&
+                words[i + 3] == spv::StorageClass::StorageClassInput) {
+            inputVarIds.push_back(words[i + 2]);
+        }
+        i += instLen;
+    }
+    for (uint32_t const varId : inputVarIds) {
+        for (uint32_t const id : locationDecoratedIds) {
+            if (id == varId) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 // Non-PCF views draw lit materials with the S2D fragment shader, so `variantFilter: [vsm]` must
 // keep it and strip its shadowing code instead. We check this via RUNTIME_CONFIG_HAS_SHADOWING,
 // which only survives SPIR-V optimization when shadowing code references it.
 TEST_F(MaterialCompiler, VsmFilterKeepsS2dFragmentShaderWithoutShadowing) {
     constexpr uint32_t HAS_SHADOWING = uint32_t(filament::CONFIG_MAX_RESERVED_SPEC_CONSTANTS +
             +filament::DynamicSpecializationConstants::RUNTIME_CONFIG_HAS_SHADOWING);
-
-    auto const declaresSpecConstant = [](filaflat::ShaderContent const& content,
-            uint32_t const specId) {
-        constexpr size_t HEADER_SIZE = 5;
-        uint32_t const* const words = reinterpret_cast<uint32_t const*>(content.data());
-        size_t const wordCount = content.size() / sizeof(uint32_t);
-        for (size_t i = HEADER_SIZE; i < wordCount;) {
-            uint32_t const instLen = words[i] >> 16;
-            uint32_t const op = words[i] & 0xFFFF;
-            if (instLen == 0 || i + instLen > wordCount) {
-                break;
-            }
-            if (op == spv::Op::OpDecorate && instLen >= 4 &&
-                    words[i + 2] == spv::Decoration::DecorationSpecId &&
-                    words[i + 3] == specId) {
-                return true;
-            }
-            i += instLen;
-        }
-        return false;
-    };
 
     struct {
         filament::UserVariantFilterMask filter;
@@ -1927,6 +1959,91 @@ TEST_F(MaterialCompiler, VsmFilterKeepsS2dFragmentShaderWithoutShadowing) {
                 filament::Variant(filament::Variant::S2D), ShaderStage::FRAGMENT, s2d))
                 << c.filter;
         EXPECT_EQ(declaresSpecConstant(s2d, HAS_SHADOWING), c.s2dHasShadowing) << c.filter;
+    }
+}
+
+// Skinning is a specialization of every vertex shader, including the depth ones, and
+// `variantFilter: [skinning]` strips its code.
+TEST_F(MaterialCompiler, SkinningFilterStripsSkinningCode) {
+    constexpr uint32_t HAS_SKINNING = uint32_t(filament::CONFIG_MAX_RESERVED_SPEC_CONSTANTS +
+            +filament::DynamicSpecializationConstants::RUNTIME_CONFIG_HAS_SKINNING_OR_MORPHING);
+
+    struct {
+        filament::UserVariantFilterMask filter;
+        bool hasSkinning;
+    } const cases[] = {
+        { 0, true },
+        { filament::UserVariantFilterMask(filament::UserVariantFilterBit::SKINNING), false },
+    };
+    for (auto const& c : cases) {
+        MaterialBuilder builder = createTextureGatherLitSurfaceBuilder();
+        builder.targetApi(MaterialBuilder::TargetApi::VULKAN);
+        builder.variantFilter(c.filter);
+        Package const pkg = builder.build(*jobSystem);
+        ASSERT_TRUE(pkg.isValid()) << c.filter;
+
+        for (filament::Variant const variant :
+                { filament::Variant{}, filament::Variant(filament::Variant::DEP) }) {
+            filaflat::ShaderContent vs;
+            ASSERT_TRUE(extractShader(pkg, filamat::ChunkType::MaterialSpirv,
+                    filamat::ChunkType::DictionarySpirv, ShaderModel::MOBILE,
+                    variant, ShaderStage::VERTEX, vs)) << c.filter << " variant=" << +variant.key;
+            EXPECT_EQ(declaresSpecConstant(vs, HAS_SKINNING), c.hasSkinning)
+                    << c.filter << " variant=" << +variant.key;
+        }
+
+        filaflat::ShaderContent skn;
+        EXPECT_FALSE(extractShader(pkg, filamat::ChunkType::MaterialSpirv,
+                filamat::ChunkType::DictionarySpirv, ShaderModel::MOBILE,
+                filament::Variant(filament::Variant::SKN), ShaderStage::VERTEX, skn))
+                << c.filter;
+    }
+}
+
+// Attribute-less materials overwrite worldPosition without reading mesh attributes, so skinning
+// functions must inline away on non-SKN variants even without variantFilter: [skinning].
+TEST_F(MaterialCompiler, AttributelessMaterialOmitsSkinningInputs) {
+    constexpr uint32_t HAS_SKINNING = uint32_t(filament::CONFIG_MAX_RESERVED_SPEC_CONSTANTS +
+            +filament::DynamicSpecializationConstants::RUNTIME_CONFIG_HAS_SKINNING_OR_MORPHING);
+
+    static const char* const vertexCode = R"(
+        void materialVertex(inout MaterialVertexInputs material) {
+            vec2 pos = vec2(getVertexIndex() & 1, getVertexIndex() >> 1) * 2.0 - 1.0;
+            material.worldPosition = vec4(pos, 0.0, 1.0);
+        }
+    )";
+    static const char* const fragmentCode = R"(
+        void material(inout MaterialInputs material) {
+            prepareMaterial(material);
+            material.baseColor = vec4(1.0);
+        }
+    )";
+
+    for (MaterialBuilder::Optimization const opt : {
+            MaterialBuilder::Optimization::PERFORMANCE,
+            MaterialBuilder::Optimization::SIZE }) {
+        MaterialBuilder builder;
+        builder.material(fragmentCode);
+        builder.materialVertex(vertexCode);
+        builder.shading(MaterialBuilder::Shading::UNLIT);
+        builder.vertexDomain(MaterialBuilder::VertexDomain::OBJECT);
+        builder.platform(MaterialBuilder::Platform::MOBILE);
+        builder.targetApi(MaterialBuilder::TargetApi::VULKAN);
+        builder.optimization(opt);
+        Package const pkg = builder.build(*jobSystem);
+        ASSERT_TRUE(pkg.isValid()) << +static_cast<uint8_t>(opt);
+
+        for (filament::Variant const variant : {
+                filament::Variant{},
+                filament::Variant(filament::Variant::DEP),
+                filament::Variant(filament::Variant::SPECIAL_MOT_VARIANT) }) {
+            filaflat::ShaderContent vs;
+            ASSERT_TRUE(extractShader(pkg, filamat::ChunkType::MaterialSpirv,
+                    filamat::ChunkType::DictionarySpirv, ShaderModel::MOBILE,
+                    variant, ShaderStage::VERTEX, vs)) << "variant=" << +variant.key;
+            EXPECT_FALSE(hasLocationInputVariable(vs)) << "variant=" << +variant.key;
+            EXPECT_FALSE(declaresSpecConstant(vs, HAS_SKINNING)) << "variant=" << +variant.key;
+        }
     }
 }
 

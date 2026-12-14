@@ -289,7 +289,7 @@ FVertexBuffer::FVertexBuffer(FEngine& engine, const Builder& builder)
         mDeclaredAttributes.set(BONE_WEIGHTS);
         mBufferCount++;
     } else {
-        // Because the Material's SKN variant supports both skinning and morphing, it expects
+        // Because a material's vertex shader supports both skinning and morphing, it expects
         // all attributes related to *both* to be present. In turn, this means that a VertexBuffer
         // used for skinning and/or morphing, needs to provide all related attributes.
         // Currently, the backend must handle disabled arrays in the VertexBuffer that are declared
@@ -299,10 +299,10 @@ FVertexBuffer::FVertexBuffer(FEngine& engine, const Builder& builder)
         // integer in the shader, regardless of if the attribute is enabled or not in the
         // VertexBuffer (e.g. the morphing attributes could be disabled because we're only using
         // skinning).
-        // - Another complication is that the SKN variant is selected by the renderable
-        // (as opposed to the RenderPrimitive), so it's possible and valid for a primitive
-        // that isn't skinned nor morphed to be rendered with the SKN variant (morphing/skinning
-        // will then be disabled dynamically).
+        // - Another complication is that the vertex shader declares these attributes even when
+        // its skinning specialization is off, so every primitive is rendered with a shader that
+        // declares them (morphing/skinning is then disabled by the specialization constant, or
+        // dynamically).
         //
         // Because of that we need to set FLAG_INTEGER_TARGET on all attributes that we know are
         // integer in the shader and the bottom line is that BONE_INDICES always needs to be set to

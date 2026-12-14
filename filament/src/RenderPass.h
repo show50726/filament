@@ -146,11 +146,14 @@ public:
     static constexpr uint64_t MATERIAL_INSTANCE_ID_MASK     = 0x00000FFFllu;
     static constexpr unsigned MATERIAL_INSTANCE_ID_SHIFT    = 0;
 
-    // The variant field takes VARIANT_BITS bits. The bits between it and the shadow receiver bit
-    // are unused.
+    // The variant field takes VARIANT_BITS bits. Any bit between it and the skinning bit is
+    // unused.
     static constexpr unsigned MATERIAL_VARIANT_KEY_SHIFT    = 12;
     static constexpr uint64_t MATERIAL_VARIANT_KEY_MASK     =
             uint64_t(VARIANT_COUNT - 1) << MATERIAL_VARIANT_KEY_SHIFT;
+
+    static constexpr uint64_t MATERIAL_SKINNING_MASK        = 0x00020000llu;
+    static constexpr unsigned MATERIAL_SKINNING_SHIFT       = 17;
 
     static constexpr uint64_t MATERIAL_SHADOW_RECEIVER_MASK = 0x00040000llu;
     static constexpr unsigned MATERIAL_SHADOW_RECEIVER_SHIFT = 18;
@@ -193,8 +196,8 @@ public:
     static constexpr unsigned CUSTOM_INDEX_SHIFT            = 0;
 
     static_assert(sizeof(Variant::type_t) == 1);
-    static_assert(!(MATERIAL_VARIANT_KEY_MASK & MATERIAL_SHADOW_RECEIVER_MASK),
-            "the variant field overlaps the shadow receiver bit");
+    static_assert(!(MATERIAL_VARIANT_KEY_MASK & MATERIAL_SKINNING_MASK),
+            "the variant field overlaps the skinning bit");
 
     enum class Pass : uint64_t {    // 6-bits max
         DEPTH    = uint64_t(0x00) << PASS_SHIFT,
@@ -247,11 +250,11 @@ public:
      *
      * |     12     | 1 | 1 | 1 |   5   |     12     |
      * +------------+---+---+---+-------+------------+
-     * |  material  |fog|sre| - |variant|  instance  |
+     * |  material  |fog|sre|skn|variant|  instance  |
      * +------------+---+---+---+-------+------------+
      *
-     * The variant, shadow receiver (sre) and fog bits are inserted while building the commands,
-     * because we don't know them before that.
+     * The variant, skinning (skn), shadow receiver (sre) and fog bits are inserted while building
+     * the commands, because we don't know them before that.
      */
     static CommandKey makeMaterialSortingKey(uint32_t const materialId, uint32_t const instanceId) noexcept {
         CommandKey const key = ((materialId << MATERIAL_ID_SHIFT) & MATERIAL_ID_MASK) |
