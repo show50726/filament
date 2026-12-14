@@ -696,6 +696,10 @@ struct ScreenSpaceReflectionsOptions {
     /** stride, in texels, for samples along the ray. */
     float stride = 2.0f;
     bool enabled = false;
+    /** Use hierarchical depth traversal instead of fixed steps. Ignores stride. */
+    bool hiZ = false;
+    /** SSR tracing resolution per axis, rounded to 0.25, 0.5 or 1.0. */
+    float resolution = 1.0f;
 };
 
 /**

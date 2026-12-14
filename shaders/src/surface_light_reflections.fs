@@ -4,6 +4,20 @@
 
 #if defined(MATERIAL_HAS_REFLECTIONS)
 
+const int SSR_HIT = 0;
+const int SSR_MAX_STEPS = 1;
+const int SSR_OFFSCREEN = 2;
+const int SSR_RAY_END = 3;
+const int SSR_NO_DEPTH = 4;
+
+vec4 getSsrTraceStatusColor(int status) {
+    if (status == SSR_HIT)        return vec4(0.0, 1.0, 0.0, 1.0);
+    if (status == SSR_MAX_STEPS)  return vec4(1.0, 0.0, 0.0, 1.0);
+    if (status == SSR_OFFSCREEN)  return vec4(0.0, 0.0, 1.0, 1.0);
+    if (status == SSR_NO_DEPTH)   return vec4(0.0, 1.0, 1.0, 1.0);
+    return vec4(1.0, 1.0, 0.0, 1.0);
+}
+
 // Copied from depthUtils.fs
 highp float linearizeDepth(highp float depth) {
     // Our far plane is at infinity, which causes a division by zero below, which in turn
@@ -55,13 +69,80 @@ highp float distanceSquared(highp vec2 a, highp vec2 b) {
     return dot(a, a);
 }
 
+// Walk cells in projected pixel space. Q and k interpolate linearly here, so Q/k
+// reconstructs the view-space position for both perspective and orthographic rays.
+int traceHiZ(const highp sampler2D depthBuffer, highp vec2 start, highp vec2 delta,
+        highp vec3 q0, highp vec3 q1, highp float k0, highp float k1,
+        float thickness, out highp vec3 hit) {
+    highp vec2 size = vec2(textureSize(depthBuffer, 0));
+    highp float span = max(abs(delta.x), abs(delta.y));
+    if (span <= 1.0) {
+        return SSR_RAY_END;
+    }
+
+    // Skip the origin pixel. Use the cell ahead of the ray at exact boundaries.
+    highp float t = 1.0 / span;
+    highp vec2 p = start + delta * t;
+    bvec2 negative = lessThan(delta, vec2(0.0));
+    highp vec2 inv = sign(delta) / max(abs(delta), vec2(1e-20));
+    int level = 0;
+    // Structure dimensions are at least 32x32, so five reductions always fit.
+    const int maxLevel = 5;
+    for (int i = 0; i < 256; ++i) {
+        highp vec2 pixel = mix(floor(p), ceil(p) - 1.0, negative);
+        if (any(lessThan(pixel, vec2(0.0))) || any(greaterThanEqual(pixel, size))) {
+            return SSR_OFFSCREEN;
+        }
+
+        highp float width = float(1 << level);
+        highp vec2 count = floor(size / width);
+        highp vec2 cell = min(floor(pixel / width), count - 1.0);
+        // The last cell also covers any trailing texels from odd-sized reductions.
+        highp vec2 upper = mix((cell + 1.0) * width, size, equal(cell + 1.0, count));
+        highp vec2 edge = mix(upper, cell * width, negative);
+        highp vec2 crossing = mix((edge - start) * inv, vec2(2.0), equal(delta, vec2(0.0)));
+        highp float end = max(t, min(1.0, min(crossing.x, crossing.y)));
+
+        highp float depth = texelFetch(depthBuffer, ivec2(cell), level).r;
+        highp float sceneZ = linearizeDepth(depth);
+        highp float z0 = mix(q0.z, q1.z, t) / mix(k0, k1, t);
+        highp float z1 = mix(q0.z, q1.z, end) / mix(k0, k1, end);
+        if (depth > 0.0 && min(z0, z1) <= sceneZ) {
+            // Only the nearest depth is known until we reach a single texel.
+            if (level > 0) {
+                --level;
+                continue;
+            }
+            if (max(z0, z1) >= sceneZ - thickness) {
+                highp vec3 a = mix(q0, q1, t) / mix(k0, k1, t);
+                highp vec3 b = mix(q0, q1, end) / mix(k0, k1, end);
+                hit = mix(a, b, z0 == z1 ? 0.0 : saturate((sceneZ - z0) / (z1 - z0)));
+                return SSR_HIT;
+            }
+        }
+        if (end >= 1.0) {
+            return depth == 0.0 ? SSR_NO_DEPTH : SSR_RAY_END;
+        }
+        // Snap crossed axes to avoid revisiting a cell due to round-off.
+        t = end;
+        p = mix(start + delta * t, edge, lessThanEqual(crossing, vec2(t)));
+        // At level zero a ray behind the surface would immediately descend again
+        // if the next cell shares this occluder. Advance at pixel resolution instead.
+        bool behindSurface = depth > 0.0 && max(z0, z1) < sceneZ - thickness;
+        if (!behindSurface) {
+            level = min(level + 1, maxLevel);
+        }
+    }
+    return SSR_MAX_STEPS;
+}
+
 // Note: McGuire and Mara use the "cs" prefix to stand for "camera space", equivalent to Filament's
 // "view space". "cs" has been replaced with "vs" to avoid confusion.
-bool traceScreenSpaceRay(const highp vec3 vsOrigin, const highp vec3 vsDirection,
+int traceScreenSpaceRay(const highp vec3 vsOrigin, const highp vec3 vsDirection,
         highp_mat4 uvFromViewMatrix, const highp sampler2D vsZBuffer,
         const float vsZThickness, const highp float nearPlaneZ, const float stride,
         const float jitterFraction, const highp float maxSteps, const float maxRayTraceDistance,
-        out highp vec2 hitPixel, out highp vec3 vsHitPoint) {
+        out highp vec3 vsHitPoint) {
     // Clip ray to a near plane in 3D (doesn't have to be *the* near plane, although that would be a
     // good idea)
     highp float rayLength = ((vsOrigin.z + vsDirection.z * maxRayTraceDistance) > nearPlaneZ) ?
@@ -91,8 +172,11 @@ bool traceScreenSpaceRay(const highp vec3 vsOrigin, const highp vec3 vsDirection
     // TODO:
     // [Optional clipping to frustum sides here]
 
-    // Initialize to off screen
-    hitPixel = vec2(-1.0, -1.0);
+    vsHitPoint = vsOrigin;
+
+    if (stride == 0.0) {
+        return traceHiZ(vsZBuffer, P0, P1 - P0, Q0, Q1, k0, k1, vsZThickness, vsHitPoint);
+    }
 
     // If the line is degenerate, make it cover at least one pixel to avoid handling zero-pixel
     // extent as a special case later
@@ -147,6 +231,8 @@ bool traceScreenSpaceRay(const highp vec3 vsOrigin, const highp vec3 vsDirection
     // We only advance the z field of Q in the inner loop, since Q.xy is never used until after the
     // loop terminates.
 
+    highp vec2 bufferSize = vec2(textureSize(vsZBuffer, 0));
+    highp float depth = 0.0;
     for (highp vec2 P = P0;
         ((P.x * stepDirection) <= end) &&
         (stepCount < maxSteps) &&
@@ -155,7 +241,10 @@ bool traceScreenSpaceRay(const highp vec3 vsOrigin, const highp vec3 vsDirection
         (sceneZMax != 0.0);
         P += dP, Q.z += dQ.z, k += dk, stepCount += 1.0) {
 
-        hitPixel = permute ? P.yx : P;
+        highp vec2 hitPixel = permute ? P.yx : P;
+        if (any(lessThan(hitPixel, vec2(0.0))) || any(greaterThanEqual(hitPixel, bufferSize))) {
+            return SSR_OFFSCREEN;
+        }
 
         // The depth range that the ray covers within this loop iteration.  Assume that the ray is
         // moving in increasing z and swap if backwards.  Because one end of the interval is shared
@@ -170,13 +259,19 @@ bool traceScreenSpaceRay(const highp vec3 vsOrigin, const highp vec3 vsDirection
 
         // View-space z of the background
         // TODO: explore if we can avoid the linearization of the depth sample here.
-        sceneZMax = linearizeDepth(texelFetch(vsZBuffer, int2(hitPixel), 0).r);
+        depth = texelFetch(vsZBuffer, int2(hitPixel), 0).r;
+        sceneZMax = linearizeDepth(depth);
     } // pixel on ray
 
     Q.xy += dQ.xy * stepCount;
     vsHitPoint = Q * (1.0 / k);
-    // Matches the new loop condition:
-    return (rayZMax >= sceneZMax - vsZThickness) && (rayZMin <= sceneZMax);
+    if (depth > 0.0 && rayZMax >= sceneZMax - vsZThickness && rayZMin <= sceneZMax) {
+        return SSR_HIT;
+    }
+    if (stepCount >= maxSteps) {
+        return SSR_MAX_STEPS;
+    }
+    return stepCount > 0.0 && depth == 0.0 ? SSR_NO_DEPTH : SSR_RAY_END;
 }
 
 // -- end "BSD 2-clause license" -------------------------------------------------------------------
@@ -228,12 +323,15 @@ vec4 evaluateScreenSpaceReflections(const highp vec3 wsRayDirection) {
     highp float maxSteps = float(max(res.x, res.y));
 
     // Outputs from the traceScreenSpaceRay function.
-    highp vec2 hitPixel;  // not currently used
     highp vec3 vsHitPoint;
 
-    if (traceScreenSpaceRay(vsOrigin, vsDirection, uvFromViewMatrix, sampler0_structure,
+    int status = traceScreenSpaceRay(vsOrigin, vsDirection, uvFromViewMatrix, sampler0_structure,
             vsZThickness, nearPlaneZ, stride, jitterFraction, maxSteps,
-            maxRayTraceDistance, hitPixel, vsHitPoint)) {
+            maxRayTraceDistance, vsHitPoint);
+    if (frameUniforms.ssrDebugTraceStatus != 0) {
+        return getSsrTraceStatusColor(status);
+    }
+    if (status == SSR_HIT) {
         highp vec4 reprojected = mulMat4x4Float3(frameUniforms.ssrReprojection, vsHitPoint);
         reprojected.xy *= (1.0 / reprojected.w);
 

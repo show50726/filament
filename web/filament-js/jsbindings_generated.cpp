@@ -163,6 +163,8 @@ value_object<View::ScreenSpaceReflectionsOptions>("View$ScreenSpaceReflectionsOp
     .field("maxDistance", &View::ScreenSpaceReflectionsOptions::maxDistance)
     .field("stride", &View::ScreenSpaceReflectionsOptions::stride)
     .field("enabled", &View::ScreenSpaceReflectionsOptions::enabled)
+    .field("hiZ", &View::ScreenSpaceReflectionsOptions::hiZ)
+    .field("resolution", &View::ScreenSpaceReflectionsOptions::resolution)
     ;
 
 value_object<View::GuardBandOptions>("View$GuardBandOptions")

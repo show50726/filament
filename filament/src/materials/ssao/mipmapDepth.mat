@@ -1,6 +1,7 @@
 material {
     name : mipmapDepth,
     parameters : [
+        { type : bool, name : hiZ },
         {
             type : sampler2d,
             name : depth,
@@ -28,6 +29,20 @@ fragment {
     // See Scalable Ambient Obscurance by McGuire and al.
     void postProcess(inout PostProcessInputs postProcess) {
         ivec2 icoord = ivec2(gl_FragCoord.xy);
+        if (materialParams.hiZ) {
+            // Reversed Z. Fold odd trailing rows / columns into the last cell.
+            ivec2 p = 2 * icoord;
+            ivec2 size = textureSize(materialParams_depth, 0);
+            ivec2 extent = ivec2(2) + ivec2(equal(p + 3, size));
+            highp float nearest = 0.0;
+            for (int y = 0; y < extent.y; ++y) {
+                for (int x = 0; x < extent.x; ++x) {
+                    nearest = max(nearest, texelFetch(materialParams_depth, p + ivec2(x, y), 0).r);
+                }
+            }
+            postProcess.depth = nearest;
+            return;
+        }
         postProcess.depth = texelFetch(materialParams_depth,
                 2 * icoord + ivec2(icoord.y & 1, icoord.x & 1), 0).r;
     }

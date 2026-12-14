@@ -237,7 +237,7 @@ BufferInterfaceBlock const& UibGenerator::getPerViewUib() noexcept  {
             { "extraLightColorIntensity", CONFIG_MAX_EXTRA_DIRECTIONAL_LIGHTS,
                                              Type::FLOAT4, Precision::DEFAULT },
             { "extraLightCount",          0, Type::INT                     },
-            { "extraDirReserved0",        0, Type::INT                     },
+            { "ssrDebugTraceStatus",      0, Type::INT                     },
             { "extraDirReserved1",        0, Type::INT                     },
             { "extraDirReserved2",        0, Type::INT                     },
 

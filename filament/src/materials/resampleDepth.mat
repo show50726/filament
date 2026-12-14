@@ -1,0 +1,64 @@
+material {
+    name : resampleDepth,
+    parameters : [
+        {
+            type : sampler2d,
+            name : depth,
+            precision: high,
+            filterable: false
+        },
+        {
+            type : float2,
+            name : targetSize,
+            precision: high
+        },
+        {
+            type : bool,
+            name : conservative
+        }
+    ],
+    outputs : [
+        {
+            name : depth,
+            target : depth,
+            type : float
+        }
+    ],
+    culling: none,
+    depthWrite : true,
+    depthCulling : false,
+    domain: postprocess,
+}
+
+fragment {
+    void postProcess(inout PostProcessInputs postProcess) {
+        highp ivec2 sourceSize = textureSize(materialParams_depth, 0);
+        highp ivec2 targetSize = ivec2(materialParams.targetSize);
+        highp ivec2 targetCoord = ivec2(gl_FragCoord.xy);
+
+        highp ivec2 sourceBegin = targetCoord * sourceSize / targetSize;
+        highp ivec2 sourceEnd = ((targetCoord + 1) * sourceSize + targetSize - 1) / targetSize;
+        sourceBegin = clamp(sourceBegin, ivec2(0), sourceSize - 1);
+        sourceEnd = clamp(sourceEnd, sourceBegin + 1, sourceSize);
+
+        highp ivec2 sourceCoord = (sourceBegin + sourceEnd - 1) / 2;
+        highp float depth = texelFetch(materialParams_depth, sourceCoord, 0).r;
+
+        if (materialParams.conservative) {
+            // The supported scales (1, 1/2, and 1/4) have a ratio of at most 4, but because the
+            // sizes are rounded up, the ratio is generally not an integer and a target texel can
+            // overlap up to ceil(4) + 1 = 5 source texels in each dimension.
+            for (int y = 0; y < 5; y++) {
+                for (int x = 0; x < 5; x++) {
+                    highp ivec2 coord = sourceBegin + ivec2(x, y);
+                    if (all(lessThan(coord, sourceEnd))) {
+                        // Filament uses reversed-Z, so the closest depth is the maximum value.
+                        depth = max(depth, texelFetch(materialParams_depth, coord, 0).r);
+                    }
+                }
+            }
+        }
+
+        postProcess.depth = depth;
+    }
+}

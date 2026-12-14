@@ -680,7 +680,8 @@ public class View {
      */
     public void setScreenSpaceReflectionsOptions(@NonNull ScreenSpaceReflectionsOptions options) {
         mScreenSpaceReflectionsOptions = options;
-        nSetScreenSpaceReflectionsOptions(getNativeObject(), options.thickness, options.bias, options.maxDistance, options.stride, options.enabled);
+        nSetScreenSpaceReflectionsOptions(getNativeObject(), options.thickness, options.bias, options.maxDistance, options.stride,
+                options.enabled, options.hiZ, options.resolution);
     }
 
     /**
@@ -2374,6 +2375,10 @@ public class View {
         /** stride, in texels, for samples along the ray. */
         public float stride = 2.0f;
         public boolean enabled = false;
+        /** Use hierarchical depth traversal instead of fixed steps. Ignores stride. */
+        public boolean hiZ = false;
+        /** SSR tracing resolution per axis, rounded to 0.25, 0.5 or 1.0. */
+        public float resolution = 1.0f;
     }
 
     /**
@@ -2463,7 +2468,7 @@ public class View {
     private static native void nSetAntiAliasing(long nativeView, int type);
     private static native int nGetAntiAliasing(long nativeView);
     private static native void nSetTemporalAntiAliasingOptions(long nativeView, float filterWidth, float feedback, float lodBias, float sharpness, boolean enabled, float upscaling, boolean filterHistory, boolean filterInput, boolean useYCoCg, boolean hdr, int boxType, int boxClipping, int jitterPattern, float varianceGamma, boolean preventFlickering, boolean historyReprojection, boolean motionAdaptiveHistory, float motionDeltaThreshold, float minBoxStrength, float minAlphaStrength, float skyDepthThreshold, float motionHoldFrames, boolean depthDisocclusion, float disocclusionDepthThreshold, boolean disocclusionHistoryNeighborhood, boolean exactLanczosSupport);
-    private static native void nSetScreenSpaceReflectionsOptions(long nativeView, float thickness, float bias, float maxDistance, float stride, boolean enabled);
+    private static native void nSetScreenSpaceReflectionsOptions(long nativeView, float thickness, float bias, float maxDistance, float stride, boolean enabled, boolean hiZ, float resolution);
     private static native void nSetGuardBandOptions(long nativeView, boolean enabled);
     private static native void nSetMotionVectorsOptions(long nativeView, boolean enabled);
     private static native void nSetMultiSampleAntiAliasingOptions(long nativeView, boolean enabled, int sampleCount, boolean customResolve);

@@ -891,7 +891,21 @@ void ViewerGui::updateUserInterface() {
         ImGui::SliderFloat("Ray thickness", &ssrefl.thickness, 0.001f, 0.2f);
         ImGui::SliderFloat("Bias", &ssrefl.bias, 0.001f, 0.5f);
         ImGui::SliderFloat("Max distance", &ssrefl.maxDistance, 0.1, 10.0f);
-        ImGui::SliderFloat("Stride", &ssrefl.stride, 1.0, 10.0f);
+        ImGui::Checkbox("Hi-Z traversal", &ssrefl.hiZ);
+        int resolution = ssrefl.resolution < 0.375f ? 0 : ssrefl.resolution < 0.75f ? 1 : 2;
+        ImGui::Combo("Tracing resolution", &resolution, "Quarter\0Half\0Full\0\0");
+        constexpr float RESOLUTIONS[] = { 0.25f, 0.5f, 1.0f };
+        ssrefl.resolution = RESOLUTIONS[resolution];
+        if (bool* status = debug.getPropertyAddress<bool>("d.ssr.trace_status")) {
+            ImGui::Checkbox("Debug trace status", status);
+            if (*status) {
+                ImGui::TextWrapped("Green: hit   Red: step limit   Blue: offscreen   "
+                        "Yellow: ray end   Cyan: no depth   Black: not traced");
+            }
+        }
+        if (!ssrefl.hiZ) {
+            ImGui::SliderFloat("Stride", &ssrefl.stride, 1.0, 10.0f);
+        }
     }
 
     if (ImGui::CollapsingHeader("Dynamic Resolution")) {

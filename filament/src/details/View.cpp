@@ -1278,7 +1278,9 @@ void FView::prepareSSR(FEngine& engine, CameraInfo const& cameraInfo,
     s.ssrUvFromViewMatrix = uvFromViewMatrix;
     s.ssrThickness = options.thickness;
     s.ssrBias = options.bias;
-    s.ssrStride = options.stride;
+    // Zero selects hierarchical traversal. Linear strides are clamped to at least one.
+    s.ssrStride = options.hiZ ? 0.0f : options.stride;
+    s.ssrDebugTraceStatus = engine.debug.ssr.trace_status;
     s.refractionLodOffset = refractionLodOffset;
     s.ssrDistance = (options.enabled && !disableSSR) ? options.maxDistance : 0.0f;
 }
@@ -1657,6 +1659,8 @@ void FView::setScreenSpaceReflectionsOptions(ScreenSpaceReflectionsOptions optio
     options.bias = std::max(0.0f, options.bias);
     options.maxDistance = std::max(0.0f, options.maxDistance);
     options.stride = std::max(1.0f, options.stride);
+    options.resolution = options.resolution < 0.375f ? 0.25f :
+            options.resolution < 0.75f ? 0.5f : 1.0f;
     mScreenSpaceReflectionsOptions = options;
 }
 

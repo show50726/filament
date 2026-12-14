@@ -87,9 +87,13 @@ public:
         backend::TextureFormat ldrFormat{};
     };
 
+    // Matches maxLevel + 1 in traceHiZ. The minimum structure size is 32x32.
+    static constexpr uint8_t SSR_HIZ_LEVELS = 6;
+
     struct StructurePassConfig {
         float scale = 0.5f;
         bool picking{};
+        bool hiZ{};
     };
 
     explicit PostProcessManager(FEngine& engine) noexcept;
@@ -114,6 +118,15 @@ public:
     StructurePassOutput structure(FrameGraph& fg,
             RenderPassBuilder const& passBuilder, uint8_t structureRenderFlags,
             uint32_t width, uint32_t height, StructurePassConfig const& config) noexcept;
+
+    void generateDepthMips(FrameGraph& fg, FrameGraphId<FrameGraphTexture> depth, bool hiZ) noexcept;
+
+    FrameGraphId<FrameGraphTexture> resampleStructure(FrameGraph& fg,
+            FrameGraphId<FrameGraphTexture> input, uint32_t width, uint32_t height,
+            float scale, bool generateMipmaps, bool conservativeDepth) noexcept;
+
+    FrameGraphId<FrameGraphTexture> debugDisplaySsrTraceStatus(FrameGraph& fg,
+            FrameGraphId<FrameGraphTexture> input, FrameGraphId<FrameGraphTexture> ssr) noexcept;
 
     FrameGraphId<FrameGraphTexture> transparentPicking(FrameGraph& fg,
             RenderPassBuilder const& passBuilder, uint8_t structureRenderFlags,
@@ -338,7 +351,7 @@ public:
 
     // depth blitter using shaders
     FrameGraphId<FrameGraphTexture> blitDepth(FrameGraph& fg,
-            FrameGraphId<FrameGraphTexture> input) noexcept;
+            FrameGraphId<FrameGraphTexture> input, uint8_t levels = 1) noexcept;
 
     // Resolves base level of input and outputs a texture from outDesc.
     // outDesc with, height, format and samples will be overridden.

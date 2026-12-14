@@ -156,6 +156,7 @@ FRenderer::FRenderer(FEngine& engine) :
             &engine.debug.shadowmap.display_shadow_texture_level_count);
     debugRegistry.registerProperty("d.shadowmap.display_shadow_texture_power",
             &engine.debug.shadowmap.display_shadow_texture_power);
+    debugRegistry.registerProperty("d.ssr.trace_status", &engine.debug.ssr.trace_status);
     debugRegistry.registerProperty("d.stereo.combine_multiview_images",
         &engine.debug.stereo.combine_multiview_images);
 
@@ -1062,6 +1063,15 @@ void FRenderer::renderJob(DriverApi& driver, LinearAllocatorArena& arena, FView&
      * Update the PER_VIEW UBO use for the structure pass. It never updated again after this point.
      */
 
+    // Render depth once at the highest requested scale, then downsample for each consumer.
+    bool const traceSsr = ssReflectionsOptions.enabled &&
+            view.getFrameHistory().getPrevious().ssr.color.handle;
+    bool const needStructure = aoOptions.enabled || view.hasContactShadows() || view.hasPicking();
+    float const structureScale = traceSsr ? std::max(ssReflectionsOptions.resolution,
+            needStructure ? aoOptions.resolution : 0.0f) : aoOptions.resolution;
+    bool const hiZ = traceSsr && ssReflectionsOptions.hiZ;
+    bool const aoAtBase = aoOptions.enabled && aoOptions.resolution == structureScale;
+
     // Set the PER_VIEW UBO for the passes that use the user materials, but are not the color pass
     // (e.g. structure, ssao). The PER_VIEW UBO may be different because these passes don't run
     // at the same resolution. We set only the values that are relevant to both user-materials
@@ -1072,10 +1082,10 @@ void FRenderer::renderJob(DriverApi& driver, LinearAllocatorArena& arena, FView&
         ds.prepareCamera(engine, cameraInfo);
         ds.prepareTime(engine, getShaderUserTime());
         ds.prepareViewport(svp, {
-            int32_t(float(xvp.left) * aoOptions.resolution),
-            int32_t(float(xvp.bottom) * aoOptions.resolution),
-            uint32_t(float(xvp.width) * aoOptions.resolution),
-            uint32_t(float(xvp.height) * aoOptions.resolution) });
+            int32_t(float(xvp.left) * structureScale),
+            int32_t(float(xvp.bottom) * structureScale),
+            uint32_t(float(xvp.width) * structureScale),
+            uint32_t(float(xvp.height) * structureScale) });
         ds.prepareLodBias(bias, derivativeScale);
         ds.prepareMaterialGlobals(view.getMaterialGlobals());
     }
@@ -1259,11 +1269,11 @@ void FRenderer::renderJob(DriverApi& driver, LinearAllocatorArena& arena, FView&
     // This is normally used by SSAO and contact-shadows.
     // Also, picking is handled here if transparent picking is disabled.
 
-    // TODO: the scaling should depends on all passes that need the structure pass
     const auto [structure, picking_] = ppm.structure(fg,
             passBuilder, renderFlags, svp.width, svp.height, {
-            .scale = aoOptions.resolution,
-            .picking = view.hasPicking() && !view.isTransparentPickingEnabled()
+            .scale = structureScale,
+            .picking = view.hasPicking() && !view.isTransparentPickingEnabled(),
+            .hiZ = hiZ && !aoAtBase && ssReflectionsOptions.resolution == structureScale
     });
     auto picking = picking_;
 
@@ -1274,7 +1284,7 @@ void FRenderer::renderJob(DriverApi& driver, LinearAllocatorArena& arena, FView&
     if (view.hasPicking()) {
         if (view.isTransparentPickingEnabled()) {
             picking = ppm.transparentPicking(fg,
-                    passBuilder, renderFlags, svp.width, svp.height, aoOptions.resolution);
+                    passBuilder, renderFlags, svp.width, svp.height, structureScale);
         }
 
         struct PickingResolvePassData {
@@ -1296,7 +1306,7 @@ void FRenderer::renderJob(DriverApi& driver, LinearAllocatorArena& arena, FView&
                 },
                 [=, &view](FrameGraphResources const& resources, auto&, DriverApi& driver) mutable {
                     auto [target, params] = resources.getRenderPassInfo();
-                    view.executePickingQueries(driver, target, scale * aoOptions.resolution);
+                    view.executePickingQueries(driver, target, scale * structureScale);
                 });
     }
 
@@ -1305,22 +1315,38 @@ void FRenderer::renderJob(DriverApi& driver, LinearAllocatorArena& arena, FView&
 
     if (aoOptions.enabled) {
         // we could rely on FrameGraph culling, but this creates unnecessary CPU work
-        auto ssao = ppm.screenSpaceAmbientOcclusion(fg, svp, cameraInfo, structure, aoOptions);
+        auto const aoDepth = aoAtBase ? structure :
+                ppm.resampleStructure(fg, structure, svp.width, svp.height,
+                        aoOptions.resolution, true, false);
+        auto ssao = ppm.screenSpaceAmbientOcclusion(fg, svp, cameraInfo, aoDepth, aoOptions);
         blackboard["ssao"] = ssao;
     }
 
     // --------------------------------------------------------------------------------------------
     // screen-space reflections pass
 
-    if (ssReflectionsOptions.enabled) {
+    FrameGraphId<FrameGraphTexture> ssrTraceStatus;
+    if (traceSsr) {
+        auto ssrDepth = structure;
+        if (ssReflectionsOptions.resolution != structureScale) {
+            ssrDepth = ppm.resampleStructure(fg, structure, svp.width, svp.height,
+                    ssReflectionsOptions.resolution, hiZ, true);
+        } else if (hiZ && aoAtBase) {
+            // AO needs its rotated-grid mip chain. Only share the base depth in this case.
+            ssrDepth = ppm.blitDepth(fg, structure, PostProcessManager::SSR_HIZ_LEVELS);
+            ppm.generateDepthMips(fg, ssrDepth, true);
+        }
         auto reflections = ppm.ssr(fg, passBuilder,
-                view.getFrameHistory(), view.getFrameUniforms(), structure,
-                { .width = svp.width, .height = svp.height });
+                view.getFrameHistory(), view.getFrameUniforms(), ssrDepth,
+                fg.getDescriptor(ssrDepth));
 
         if (UTILS_LIKELY(reflections)) {
             // generate the mipchain
             PostProcessManager::generateMipmapSSR(ppm, fg,
                     reflections, ssrConfig.reflection, false, ssrConfig);
+            if (UTILS_UNLIKELY(engine.debug.ssr.trace_status)) {
+                ssrTraceStatus = ssrConfig.ssr;
+            }
         }
     }
 
@@ -1799,6 +1825,10 @@ void FRenderer::renderJob(DriverApi& driver, LinearAllocatorArena& arena, FView&
                         SamplerMagFilter::NEAREST, SamplerMinFilter::NEAREST);
             }
         }
+    }
+
+    if (UTILS_UNLIKELY(ssrTraceStatus)) {
+        input = ppm.debugDisplaySsrTraceStatus(fg, input, ssrTraceStatus);
     }
 
     // Debug: motion vectors visualization, see FRenderer::FRenderer()

@@ -2443,6 +2443,10 @@ export interface View$ScreenSpaceReflectionsOptions {
     /** stride, in texels, for samples along the ray. */
     stride?: number;
     enabled?: boolean;
+    /** Use hierarchical depth traversal instead of fixed steps. Ignores stride. */
+    hiZ?: boolean;
+    /** SSR tracing resolution per axis, rounded to 0.25, 0.5 or 1.0. */
+    resolution?: number;
 }
 
 /**

@@ -204,7 +204,7 @@ struct PerViewUib { // NOLINT(cppcoreguidelines-pro-type-member-init)
     float ssrThickness;                 // ssr thickness, in world units
     float ssrBias;                      // ssr bias, in world units
     float ssrDistance;                  // ssr world raycast distance, 0 when ssr is off
-    float ssrStride;                    // ssr texel stride, >= 1.0
+    float ssrStride;                    // 0 selects Hi-Z, otherwise linear stride >= 1
 
     // --------------------------------------------------------------------------------------------
     // user defined global variables
@@ -229,7 +229,7 @@ struct PerViewUib { // NOLINT(cppcoreguidelines-pro-type-member-init)
     // rgb: color, w: intensity, premultiplied by the exposure
     math::float4 extraLightColorIntensity[CONFIG_MAX_EXTRA_DIRECTIONAL_LIGHTS];
     int32_t extraLightCount;            // number of valid entries in the arrays above
-    int32_t extraDirReserved0;
+    int32_t ssrDebugTraceStatus;
     int32_t extraDirReserved1;
     int32_t extraDirReserved2;
 

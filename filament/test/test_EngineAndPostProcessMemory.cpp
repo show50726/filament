@@ -518,6 +518,28 @@ TEST(EngineAndPostProcessMemoryTest, PostProcessResourcesAreLazyAndLeakFree) {
     }
     engine->flushAndWait();
     EXPECT_TRUE(hasLiveDescriptorSetTag("SsrPassDescriptorSet"));
+
+    // Exercise both the dedicated Hi-Z pyramid and reuse of the structure buffer,
+    // then switch back to linear tracing before checking resource lifetimes.
+    EXPECT_FALSE(view->getScreenSpaceReflectionsOptions().hiZ);
+    EXPECT_EQ(1.0f, view->getScreenSpaceReflectionsOptions().resolution);
+    constexpr float scales[] = { 1.0f, 0.25f, 0.5f, 1.0f, 0.5f };
+    for (int i = 0; i < 5; ++i) {
+        ssrOptions.hiZ = i < 4;
+        ssrOptions.resolution = scales[i];
+        aoOptions.enabled = i != 3;
+        aoOptions.resolution = i == 0 ? 0.5f : 1.0f;
+        fengine.debug.ssr.trace_status = i == 1;
+        view->setScreenSpaceReflectionsOptions(ssrOptions);
+        view->setAmbientOcclusionOptions(aoOptions);
+        EXPECT_EQ(ssrOptions.hiZ, view->getScreenSpaceReflectionsOptions().hiZ);
+        EXPECT_EQ(scales[i], view->getScreenSpaceReflectionsOptions().resolution);
+        if (renderer->beginFrame(swapChain)) {
+            renderer->render(view);
+            renderer->endFrame();
+        }
+        engine->flushAndWait();
+    }
     {
         LockGuard const guard(trace.lock);
         EXPECT_EQ(0u, trace.staticShadowUboCreations);

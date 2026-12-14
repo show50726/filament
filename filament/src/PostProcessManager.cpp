@@ -318,6 +318,7 @@ static const PostProcessManager::StaticMaterialInfo sMaterialListFeatureLevel0[]
 
 static const PostProcessManager::StaticMaterialInfo sMaterialList[] = {
         { "blitArray",                  MATERIAL(MATERIALS, BLITARRAY) },
+        { "resampleDepth",              MATERIAL(MATERIALS, RESAMPLEDEPTH) },
         { "blitDepth",                  MATERIAL(MATERIALS, BLITDEPTH) },
 #ifdef FILAMENT_ENABLE_MULTIVIEW
         { "blitMultiview",              MATERIAL(MATERIALS, BLITMULTIVIEW) },
@@ -624,7 +625,8 @@ PostProcessManager::StructurePassOutput PostProcessManager::structure(FrameGraph
     height = std::max(32u, uint32_t(std::ceil(float(height) * scale)));
 
     // We limit the lowest lod size to 32 pixels (which is where the -5 comes from)
-    const size_t levelCount = std::min(8, FTexture::maxLevelCount(width, height) - 5);
+    const size_t levelCount = config.hiZ ? SSR_HIZ_LEVELS :
+            std::min(8, FTexture::maxLevelCount(width, height) - 5);
     assert_invariant(levelCount >= 1);
 
     // generate depth pass at the requested resolution
@@ -678,15 +680,19 @@ PostProcessManager::StructurePassOutput PostProcessManager::structure(FrameGraph
 
     auto const depth = structurePass->depth;
 
-    /*
-     * create depth mipmap chain
-    */
+    generateDepthMips(fg, depth, config.hiZ);
+    return { depth, structurePass->picking };
+}
+
+void PostProcessManager::generateDepthMips(FrameGraph& fg,
+        FrameGraphId<FrameGraphTexture> const depth, bool const hiZ) noexcept {
+    size_t const levelCount = fg.getDescriptor(depth).levels;
 
     struct StructureMipmapData {
         FrameGraphId<FrameGraphTexture> depth;
     };
 
-    fg.addPass<StructureMipmapData>("StructureMipmap",
+    fg.addPass<StructureMipmapData>(hiZ ? "SSR Hi-Z" : "StructureMipmap",
             [&](FrameGraph::Builder& builder, auto& data) {
                 if (levelCount > 1) {
                     builder.reserveRenderTargets(levelCount - 1);
@@ -710,6 +716,7 @@ PostProcessManager::StructurePassOutput PostProcessManager::structure(FrameGraph
                 auto& material = getPostProcessMaterial("mipmapDepth");
                 FMaterial const* const ma = material.getMaterial(mEngine);
                 FMaterialInstance* const mi = getMaterialInstance(driver, ma);
+                mi->setParameter("hiZ", hiZ);
                 // Only the depth texture is changing in the material instance (no UBO updates),
                 // we do not move getMaterialInstance() inside the loop.
 
@@ -718,7 +725,7 @@ PostProcessManager::StructurePassOutput PostProcessManager::structure(FrameGraph
                 // The first mip already exists, so we process n-1 lods
                 for (size_t level = 0; level < levelCount - 1; level++) {
                     auto out = resources.getRenderPassInfo(level);
-                    auto th = driver.createTextureView(in, level, 1);
+                    auto th = driver.createTextureView(in, uint8_t(level), 1);
                     mi->setParameter("depth", th, SamplerParams{
                         .filterMin = SamplerMinFilter::NEAREST_MIPMAP_NEAREST });
                     mi->commit(driver, getUboManager());
@@ -729,8 +736,68 @@ PostProcessManager::StructurePassOutput PostProcessManager::structure(FrameGraph
                 }
                 unbindAllDescriptorSets(driver);
             });
+}
 
-    return { depth, structurePass->picking };
+FrameGraphId<FrameGraphTexture> PostProcessManager::resampleStructure(FrameGraph& fg,
+        FrameGraphId<FrameGraphTexture> const input, uint32_t width, uint32_t height,
+        float const scale, bool const generateMipmaps, bool const conservativeDepth) noexcept {
+    auto const& inputDesc = fg.getDescriptor(input);
+    width = std::max(32u, uint32_t(std::ceil(float(width) * scale)));
+    height = std::max(32u, uint32_t(std::ceil(float(height) * scale)));
+    bool const needConservativeResample = conservativeDepth &&
+            (width < inputDesc.width || height < inputDesc.height);
+    size_t const levelCount = generateMipmaps ?
+            (conservativeDepth ? SSR_HIZ_LEVELS :
+                    std::min(8, FTexture::maxLevelCount(width, height) - 5)) : 1;
+    assert_invariant(levelCount >= 1);
+
+    struct ResampleStructurePassData {
+        FrameGraphId<FrameGraphTexture> input;
+        FrameGraphId<FrameGraphTexture> output;
+    };
+
+    auto const& basePass = fg.addPass<ResampleStructurePassData>(
+            conservativeDepth ? "SSR Structure Resample" : "SSAO Structure Resample",
+            [&](FrameGraph::Builder& builder, auto& data) {
+                auto source = builder.createSubresource(input, "Structure base", { .level = 0 });
+                data.input = builder.sample(source);
+
+                auto outputDesc = inputDesc;
+                outputDesc.width = width;
+                outputDesc.height = height;
+                outputDesc.levels = uint8_t(levelCount);
+                utils::StaticString const outputName = conservativeDepth ?
+                        utils::StaticString{ "SSR Structure Buffer" } :
+                        utils::StaticString{ "SSAO Structure Buffer" };
+                data.output = builder.createTexture(outputName, outputDesc);
+                data.output = builder.write(
+                        data.output, FrameGraphTexture::Usage::DEPTH_ATTACHMENT);
+                builder.declareRenderPass("Structure resample target", {
+                        .attachments = { .depth = data.output }
+                });
+            },
+            [=, this](FrameGraphResources const& resources, auto const& data, DriverApi& driver) {
+                getStructureDescriptorSet().bind(driver);
+                bindPerRenderableDescriptorSet(driver);
+
+                auto const depth = resources.getTexture(data.input);
+                auto const out = resources.getRenderPassInfo();
+                PostProcessMaterial const& material = getPostProcessMaterial("resampleDepth");
+                FMaterialInstance* const mi = getMaterialInstance(mEngine, driver, material);
+                mi->setParameter("depth", depth, SamplerParams{
+                        .filterMag = SamplerMagFilter::NEAREST,
+                        .filterMin = SamplerMinFilter::NEAREST });
+                mi->setParameter("targetSize", float2{ float(width), float(height) });
+                mi->setParameter("conservative", needConservativeResample);
+                commitAndRenderFullScreenQuad(driver, out, mi);
+                unbindAllDescriptorSets(driver);
+            });
+
+    auto const result = basePass->output;
+    if (levelCount > 1) {
+        generateDepthMips(fg, result, conservativeDepth);
+    }
+    return result;
 }
 
 FrameGraphId<FrameGraphTexture> PostProcessManager::transparentPicking(FrameGraph& fg,
@@ -1860,8 +1927,11 @@ FrameGraphId<FrameGraphTexture> PostProcessManager::generateMipmapSSR(
             input = ppm.resolve(fg, "ssr", input, { .levels = 1 });
             // Then blit into an appropriate texture, this handles scaling and format conversion.
             // The input/output sizes may differ when non-homogenous DSR is enabled.
+            // Status colors are categorical. Do not blend adjacent rays when upscaling.
+            bool const status = ppm.mEngine.debug.ssr.trace_status && output == config.reflection;
             input = ppm.blit(fg, false, input, { 0, 0, desc.width, desc.height }, outDesc,
-                    SamplerMagFilter::LINEAR, SamplerMinFilter::LINEAR);
+                    status ? SamplerMagFilter::NEAREST : SamplerMagFilter::LINEAR,
+                    status ? SamplerMinFilter::NEAREST : SamplerMinFilter::LINEAR);
         }
     }
 
@@ -4042,7 +4112,7 @@ FrameGraphId<FrameGraphTexture> PostProcessManager::blitMultiview(FrameGraph& fg
 #endif
 
 FrameGraphId<FrameGraphTexture> PostProcessManager::blitDepth(FrameGraph& fg,
-        FrameGraphId<FrameGraphTexture> const input) noexcept {
+        FrameGraphId<FrameGraphTexture> const input, uint8_t const levels) noexcept {
     auto const& inputDesc = fg.getDescriptor(input);
     filament::Viewport const vp = {0, 0, inputDesc.width, inputDesc.height};
     bool const hardwareBlitSupported = mDepthStencilBlitSupported;
@@ -4059,7 +4129,7 @@ FrameGraphId<FrameGraphTexture> PostProcessManager::blitDepth(FrameGraph& fg,
                     data.input = builder.read(input, FrameGraphTexture::Usage::BLIT_SRC);
 
                     auto desc = builder.getDescriptor(data.input);
-                    desc.levels = 1;// only copy the base level
+                    desc.levels = levels; // Only copy the base level.
 
                     // create a new buffer for the copy
                     data.output = builder.createTexture("depth blit output", desc);
@@ -4090,7 +4160,8 @@ FrameGraphId<FrameGraphTexture> PostProcessManager::blitDepth(FrameGraph& fg,
             [&](FrameGraph::Builder& builder, auto& data) {
                 data.input = builder.sample(input);
                 // Note that this is a same size/format blit.
-                auto const& outputDesc = inputDesc;
+                auto outputDesc = inputDesc;
+                outputDesc.levels = levels;
                 data.output = builder.createTexture("depth blit output", outputDesc);
                 data.output =
                         builder.write(data.output, FrameGraphTexture::Usage::DEPTH_ATTACHMENT);
@@ -4518,6 +4589,48 @@ FrameGraphId<FrameGraphTexture> PostProcessManager::debugDisplayMotionVectors(Fr
             });
 
     return debugPass->output;
+}
+
+FrameGraphId<FrameGraphTexture> PostProcessManager::debugDisplaySsrTraceStatus(
+        FrameGraph& fg, FrameGraphId<FrameGraphTexture> input,
+        FrameGraphId<FrameGraphTexture> const ssr) noexcept {
+    if (ssr) {
+        struct SsrTraceStatusData {
+            FrameGraphId<FrameGraphTexture> color;
+            FrameGraphId<FrameGraphTexture> status;
+        };
+
+        auto const& traceStatusPass = fg.addPass<SsrTraceStatusData>("SSR trace status debug pass",
+                [&](FrameGraph::Builder& builder, auto& data) {
+                    data.color = builder.read(input,
+                            FrameGraphTexture::Usage::COLOR_ATTACHMENT);
+                    data.color = builder.write(data.color,
+                            FrameGraphTexture::Usage::COLOR_ATTACHMENT);
+                    data.status = builder.sample(ssr);
+                    builder.declareRenderPass("SSR trace status target", {
+                            .attachments = { .color = { data.color }}
+                    });
+                },
+                [this](FrameGraphResources const& resources, auto const& data, DriverApi& driver) {
+                    bindPostProcessDescriptorSet(driver);
+                    bindPerRenderableDescriptorSet(driver);
+
+                    auto const out = resources.getRenderPassInfo();
+                    auto const status = resources.getTexture(data.status);
+                    auto const& material = getPostProcessMaterial("blitArray");
+                    FMaterialInstance* const mi = getMaterialInstance(mEngine, driver, material);
+                    mi->setParameter("color", status, SamplerParams{
+                            .filterMag = SamplerMagFilter::NEAREST,
+                            .filterMin = SamplerMinFilter::NEAREST_MIPMAP_NEAREST });
+                    mi->setParameter("viewport", float4{ 0.0f, 0.0f, 1.0f, 1.0f });
+                    mi->setParameter("layerIndex", 1);
+                    mi->setParameter("levelOfDetail", 0.0f);
+                    commitAndRenderFullScreenQuad(driver, out, mi);
+                    unbindAllDescriptorSets(driver);
+                });
+        input = traceStatusPass->color;
+    }
+    return input;
 }
 
 } // namespace filament
