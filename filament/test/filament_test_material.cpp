@@ -489,6 +489,27 @@ TEST(Material, CompileLitMaterialWithShadowReceiverEnabled) {
     Engine::destroy(engine);
 }
 
+TEST(MaterialVariant, ValidKeyTablesMatchProgramFilter) {
+    for (auto const domain : { MaterialDomain::SURFACE, MaterialDomain::POST_PROCESS,
+            MaterialDomain::COMPUTE }) {
+        for (bool const lit : { false, true }) {
+            for (size_t v = 0; v < filament::VARIANT_COUNT; ++v) {
+                Variant const variant{ static_cast<Variant::type_t>(v) };
+                auto const& keys = DynamicSpecConstKey::getValidKeys(variant, domain, lit);
+                size_t index = 0;
+                for (size_t k = 0; k < filament::DYNAMIC_SPEC_CONST_KEY_COUNT; ++k) {
+                    DynamicSpecConstKey const key{ static_cast<DynamicSpecConstKey::type_t>(k) };
+                    if (DynamicSpecConstKey::isValidProgramSpecKey(variant, key, domain, lit)) {
+                        ASSERT_LT(index, keys.size);
+                        EXPECT_EQ(keys.keys[index++], key);
+                    }
+                }
+                EXPECT_EQ(index, keys.size);
+            }
+        }
+    }
+}
+
 TEST(MaterialVariant, DynamicLightingSpecKeySupportsStandardVariants) {
     DynamicSpecConstKey dynamicLighting;
     dynamicLighting.setDynamicLighting(true);

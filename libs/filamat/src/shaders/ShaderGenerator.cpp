@@ -72,8 +72,6 @@ void ShaderGenerator::generateSurfaceMaterialVariantDefines(io::sstream& out,
         case ShaderStage::VERTEX:
             if (hasSkinningOrMorphing(variantFilter, featureLevel)) {
                 CodeGenerator::generateDefine(out, "MATERIAL_HAS_SKINNING_OR_MORPHING");
-                // Deprecated alias, some materials still test it.
-                CodeGenerator::generateDefine(out, "VARIANT_HAS_SKINNING_OR_MORPHING");
             }
             break;
         case ShaderStage::FRAGMENT:

@@ -215,7 +215,7 @@ struct DynamicSpecConstKey {
 
     struct ValidKeys;
 
-    [[nodiscard]] static constexpr ValidKeys getValidKeys(Variant const variant,
+    [[nodiscard]] static constexpr ValidKeys const& getValidKeys(Variant const variant,
             MaterialDomain const materialDomain, bool const isLit) noexcept;
 };
 
@@ -227,16 +227,40 @@ struct DynamicSpecConstKey::ValidKeys {
     constexpr DynamicSpecConstKey const* end() const noexcept { return keys.data() + size; }
 };
 
-inline constexpr DynamicSpecConstKey::ValidKeys DynamicSpecConstKey::getValidKeys(
+namespace details {
+
+constexpr DynamicSpecConstKey::ValidKeys makeValidKeys(
         Variant const variant, MaterialDomain const materialDomain, bool const isLit) noexcept {
-    ValidKeys result{};
+    DynamicSpecConstKey::ValidKeys result{};
     for (size_t i = 0; i < DYNAMIC_SPEC_CONST_KEY_COUNT; ++i) {
-        DynamicSpecConstKey const specKey{ static_cast<type_t>(i) };
-        if (isValidProgramSpecKey(variant, specKey, materialDomain, isLit)) {
+        DynamicSpecConstKey const specKey{ static_cast<DynamicSpecConstKey::type_t>(i) };
+        if (DynamicSpecConstKey::isValidProgramSpecKey(variant, specKey, materialDomain, isLit)) {
             result.keys[result.size++] = specKey;
         }
     }
     return result;
+}
+
+// All variants in each of these four groups allow the same specialization keys.
+inline constexpr auto NON_SURFACE_KEYS = makeValidKeys({}, MaterialDomain::POST_PROCESS, false);
+inline constexpr auto DEPTH_AND_SSR_KEYS =
+        makeValidKeys(Variant{ Variant::DEP }, MaterialDomain::SURFACE, false);
+inline constexpr auto COLOR_KEYS = std::array{
+    makeValidKeys({}, MaterialDomain::SURFACE, false),
+    makeValidKeys({}, MaterialDomain::SURFACE, true)
+};
+
+} // namespace details
+
+inline constexpr DynamicSpecConstKey::ValidKeys const& DynamicSpecConstKey::getValidKeys(
+        Variant const variant, MaterialDomain const materialDomain, bool const isLit) noexcept {
+    if (materialDomain != MaterialDomain::SURFACE) {
+        return details::NON_SURFACE_KEYS;
+    }
+    if (Variant::isValidDepthVariant(variant) || Variant::isSSRVariant(variant)) {
+        return details::DEPTH_AND_SSR_KEYS;
+    }
+    return details::COLOR_KEYS[isLit];
 }
 
 } // namespace filament

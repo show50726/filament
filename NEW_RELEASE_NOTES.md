@@ -10,8 +10,9 @@ appropriate header in [RELEASE_NOTES.md](./RELEASE_NOTES.md).
 - materials: `variantFilter: [skinning]` now removes the skinning and morphing code instead of
   shaders. Skinned or morphed renderables using such a material are drawn without animation
   instead of failing with a missing variant
-- materials: `MATERIAL_HAS_SKINNING_OR_MORPHING` replaces `VARIANT_HAS_SKINNING_OR_MORPHING`,
-  which remains as a deprecated alias
+- materials: `MATERIAL_HAS_SKINNING_OR_MORPHING` replaces `VARIANT_HAS_SKINNING_OR_MORPHING`.
+  The old macro is no longer defined. Inside the new guard, use
+  `if (RUNTIME_CONFIG_HAS_SKINNING_OR_MORPHING)` to check the current program.
 - filamat: completely remove the SRE variant bit [⚠️ **New Material Version**]
 - engine: align `View`'s `BufferPoolAllocator` to `alignof(PerRenderableData)` (16 bytes), fixing
   misaligned `PerRenderableData` staging buffers on platforms where `alignof(std::max_align_t)` is

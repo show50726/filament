@@ -2556,6 +2556,11 @@ vertex {
 }
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
+The vertex macro `VARIANT_HAS_SKINNING_OR_MORPHING` has been removed.
+Use `#if defined(MATERIAL_HAS_SKINNING_OR_MORPHING)` to guard code that requires
+deformation resources. Inside that guard, use `if (RUNTIME_CONFIG_HAS_SKINNING_OR_MORPHING)`
+to run code only for programs specialized for skinning or morphing.
+
 Custom morphing can be combined with standard morphing. Both paths use the same morph target count,
 primitive offset, and weights.
 
