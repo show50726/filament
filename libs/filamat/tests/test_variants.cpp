@@ -55,8 +55,10 @@ TEST(Variant, DepthVariantsAreIndependentOfLighting) {
     for (std::size_t key = 0; key < filament::VARIANT_COUNT; key++) {
         V const variant(static_cast<V::type_t>(key));
         if (V::isValidDepthVariant(variant)) {
-            EXPECT_EQ(V::filterVariant(variant, false), variant);
-            EXPECT_EQ(V::filterVariant(variant, true), variant);
+            // SKN is a spec constant, it's the only bit filterVariant() removes.
+            V const expected(variant.key & ~V::SKN);
+            EXPECT_EQ(V::filterVariant(variant, false), expected);
+            EXPECT_EQ(V::filterVariant(variant, true), expected);
         }
     }
 }
@@ -129,7 +131,7 @@ TEST(Variant, SpecialSsrVariantIsDistinctAndFilterable) {
     EXPECT_EQ(ssrVariantCount, 2u);
 }
 
-TEST(Variant, SsrPreservesSkinningAndSharesFragmentShader) {
+TEST(Variant, SsrSharesShadersAndHasNoSkinningVariant) {
     using V = filament::Variant;
     using filament::backend::ShaderStage;
     V const ssr(V::SPECIAL_SSR_VARIANT);
@@ -150,7 +152,7 @@ TEST(Variant, SsrPreservesSkinningAndSharesFragmentShader) {
         EXPECT_EQ(V::filterVariantVertex(variant), V(variant.key & V::SKN));
         EXPECT_EQ(V::filterVariantFragment(variant), ssr);
         for (bool const lit : { false, true }) {
-            EXPECT_EQ(V::filterVariant(variant, lit), variant);
+            EXPECT_EQ(V::filterVariant(variant, lit), ssr);
         }
         for (auto const filter : { UserVariantFilterBit::VSM,
                      UserVariantFilterBit::SHADOW_RECEIVER, UserVariantFilterBit::STE,
@@ -160,13 +162,17 @@ TEST(Variant, SsrPreservesSkinningAndSharesFragmentShader) {
         EXPECT_EQ(V::filterUserVariant(variant, uint32_t(UserVariantFilterBit::SSR)),
                 V(variant.key & V::SKN));
         EXPECT_EQ(V::filterUserVariant(variant, uint32_t(UserVariantFilterBit::SKINNING)), ssr);
-        EXPECT_TRUE(containsVariant(filament::VariantUtils::getLitVariants(), variant));
-        EXPECT_TRUE(containsVariant(filament::VariantUtils::getUnlitVariants(), variant));
+        EXPECT_EQ(containsVariant(filament::VariantUtils::getLitVariants(), variant),
+                variant == ssr);
+        EXPECT_EQ(containsVariant(filament::VariantUtils::getUnlitVariants(), variant),
+                variant == ssr);
         EXPECT_FALSE(containsVariant(filament::VariantUtils::getDepthVariants(), variant));
     }
     for (bool const lit : { false, true }) {
         auto const shaders = determineSurfaceVariants(0, lit, false);
-        EXPECT_TRUE(containsVariant(shaders, V(V::SKN), ShaderStage::VERTEX));
+        // SSR uses the vertex shader of the standard variants.
+        EXPECT_TRUE(containsVariant(shaders, V(V::NO_VARIANT), ShaderStage::VERTEX));
+        EXPECT_FALSE(containsVariant(shaders, V(V::SKN), ShaderStage::VERTEX));
         EXPECT_TRUE(containsVariant(shaders, ssr, ShaderStage::FRAGMENT));
         EXPECT_FALSE(containsVariant(shaders, skinnedSsr, ShaderStage::FRAGMENT));
         auto const withoutSsr = determineSurfaceVariants(
@@ -174,7 +180,8 @@ TEST(Variant, SsrPreservesSkinningAndSharesFragmentShader) {
         EXPECT_FALSE(containsVariant(withoutSsr, ssr, ShaderStage::FRAGMENT));
         auto const withoutSkinning = determineSurfaceVariants(
                 uint32_t(UserVariantFilterBit::SKINNING), lit, false);
-        EXPECT_FALSE(containsVariant(withoutSkinning, V(V::SKN), ShaderStage::VERTEX));
+        // The skinning filter removes code, not shaders.
+        EXPECT_EQ(withoutSkinning.size(), shaders.size());
         EXPECT_TRUE(containsVariant(withoutSkinning, ssr, ShaderStage::FRAGMENT));
     }
 }
@@ -238,8 +245,8 @@ TEST(Variant, SurfaceShaderEnumerationKeepsShadowVariantsWhenSsrIsFiltered) {
             withoutVsm, V(V::DEP | V::MNT), filament::backend::ShaderStage::FRAGMENT));
     EXPECT_TRUE(containsVariant(
             withoutVsm, V(V::SPECIAL_SSR_VARIANT), filament::backend::ShaderStage::FRAGMENT));
-    // 4 vertex (skinning x stereo) + 1 fragment depth-moments shaders removed.
-    EXPECT_EQ(all.size() - withoutVsm.size(), 5u);
+    // 2 vertex (stereo) + 1 fragment depth-moments shaders removed.
+    EXPECT_EQ(all.size() - withoutVsm.size(), 3u);
 
     for (UserVariantFilterMask const filter : { UserVariantFilterMask(0), VSM_FILTER }) {
         std::vector<Variant> const unlit = determineSurfaceVariants(filter, false, false);
@@ -267,10 +274,10 @@ TEST(Variant, RuntimeProgramEnumerationContainsShadowAndSsrVariants) {
     utils::Slice<const V> const lit = filament::VariantUtils::getLitVariants();
 
     EXPECT_TRUE(containsVariant(lit, V(V::NO_VARIANT)));
-    EXPECT_TRUE(containsVariant(lit, V(V::SKN)));
     EXPECT_TRUE(containsVariant(lit, V(V::S2D)));
-    EXPECT_TRUE(containsVariant(lit, V(V::S2D | V::SKN)));
     EXPECT_TRUE(containsVariant(lit, V(V::SPECIAL_SSR_VARIANT)));
+    EXPECT_FALSE(containsVariant(lit, V(V::SKN)));
+    EXPECT_FALSE(containsVariant(lit, V(V::S2D | V::SKN)));
 }
 
 TEST(Variant, MotionVectorsVariantsAreValidDepthVariants) {
@@ -294,8 +301,8 @@ TEST(Variant, MotionVectorsVariantsAreValidDepthVariants) {
         EXPECT_FALSE(V::isPickingVariant(variant));
         EXPECT_FALSE(V::isStereoVariant(variant));
         EXPECT_FALSE(V::isShadowSampler2DVariant(variant));
-        EXPECT_EQ(V::filterVariant(variant, true), variant);
-        EXPECT_EQ(V::filterVariant(variant, false), variant);
+        EXPECT_EQ(V::filterVariant(variant, true), mot);
+        EXPECT_EQ(V::filterVariant(variant, false), mot);
         EXPECT_TRUE(V::isVertexVariant(variant));
         EXPECT_EQ(V::filterVariantVertex(variant), variant);
         // all motion vectors variants share the same fragment shader
@@ -347,10 +354,11 @@ TEST(Variant, VariantCountsIncludeMotionVectors) {
     EXPECT_EQ(depthCount, 14u);
     EXPECT_EQ(motionVectorsCount, 2u);
 
+    // the runtime list only has the variants without SKN
     utils::Slice<const V> const depth = filament::VariantUtils::getDepthVariants();
-    EXPECT_EQ(depth.size(), 14u);
+    EXPECT_EQ(depth.size(), 7u);
     EXPECT_TRUE(containsVariant(depth, V(V::DEP | V::MOT)));
-    EXPECT_TRUE(containsVariant(depth, V(V::DEP | V::SKN | V::MOT)));
+    EXPECT_FALSE(containsVariant(depth, V(V::DEP | V::SKN | V::MOT)));
 
     // the color pass enumerations, used by Material::compile(), don't contain them
     EXPECT_FALSE(containsVariant(filament::VariantUtils::getLitVariants(), V(V::DEP | V::MOT)));
@@ -417,8 +425,7 @@ TEST(Variant, SurfaceShaderEnumerationContainsMotionVectorsVariants) {
         std::vector<Variant> const all = determineSurfaceVariants(0, isLit, false);
         EXPECT_TRUE(containsVariant(all, mot, ShaderStage::VERTEX));
         EXPECT_TRUE(containsVariant(all, mot, ShaderStage::FRAGMENT));
-        EXPECT_TRUE(containsVariant(all, skinnedMot, ShaderStage::VERTEX));
-        // the skinned variant uses the fragment shader of the non-skinned one
+        EXPECT_FALSE(containsVariant(all, skinnedMot, ShaderStage::VERTEX));
         EXPECT_FALSE(containsVariant(all, skinnedMot, ShaderStage::FRAGMENT));
         EXPECT_FALSE(containsVariant(all, stereoSkinnedMot, ShaderStage::VERTEX));
         EXPECT_FALSE(containsVariant(all, stereoSkinnedMot, ShaderStage::FRAGMENT));
@@ -427,7 +434,6 @@ TEST(Variant, SurfaceShaderEnumerationContainsMotionVectorsVariants) {
                 determineSurfaceVariants(VSM_FILTER, isLit, false);
         EXPECT_TRUE(containsVariant(withoutVsm, mot, ShaderStage::VERTEX));
         EXPECT_TRUE(containsVariant(withoutVsm, mot, ShaderStage::FRAGMENT));
-        EXPECT_TRUE(containsVariant(withoutVsm, skinnedMot, ShaderStage::VERTEX));
 
         std::vector<Variant> const withoutMotionVectors =
                 determineSurfaceVariants(MOTION_VECTORS_FILTER, isLit, false);
@@ -437,13 +443,13 @@ TEST(Variant, SurfaceShaderEnumerationContainsMotionVectorsVariants) {
         EXPECT_TRUE(containsVariant(withoutMotionVectors, V(V::DEP), ShaderStage::VERTEX));
         EXPECT_TRUE(containsVariant(withoutMotionVectors, V(V::DEP), ShaderStage::FRAGMENT));
         // nothing else is filtered out
-        EXPECT_EQ(all.size() - withoutMotionVectors.size(), 3u);
+        EXPECT_EQ(all.size() - withoutMotionVectors.size(), 2u);
 
         std::vector<Variant> const withoutSkinning =
                 determineSurfaceVariants(SKINNING_FILTER, isLit, false);
         EXPECT_TRUE(containsVariant(withoutSkinning, mot, ShaderStage::VERTEX));
         EXPECT_TRUE(containsVariant(withoutSkinning, mot, ShaderStage::FRAGMENT));
-        EXPECT_FALSE(containsVariant(withoutSkinning, skinnedMot, ShaderStage::VERTEX));
+        EXPECT_EQ(withoutSkinning.size(), all.size());
     }
 }
 

@@ -61,10 +61,8 @@ std::vector<std::unique_ptr<char[]>> churnHeapForMaterialParser() {
 
 #if defined(FILAMENT_SUPPORTS_MOTION_VECTORS)
 // Returns the motion vectors variants that FEngine::compile() would prepare for this view.
-std::vector<Variant> getMotionVectorsCompileVariants(View const* view, Material const* material,
-        utils::tribool const skinning) {
-    auto const variants = FEngine::getMaterialCompileVariants(downcast(view), downcast(material),
-            skinning);
+std::vector<Variant> getMotionVectorsCompileVariants(View const* view, Material const* material) {
+    auto const variants = FEngine::getMaterialCompileVariants(downcast(view), downcast(material));
     std::vector<Variant> result;
     for (auto const v : variants) {
         if (Variant::isMotionVectorsVariant(v)) {
@@ -385,21 +383,14 @@ TEST(Material, CompileMaterialWithSkinningEnabled) {
                                  .build(*engine);
     ASSERT_NE(material, nullptr);
 
-    auto variants = FEngine::getMaterialCompileVariants(
-            downcast(view), downcast(material),
-            /* skinning= */ utils::tribool(true));
-
-    EXPECT_FALSE(variants.empty());
-    for (auto const v : variants) {
-        EXPECT_TRUE(v.hasSkinningOrMorphing());
-    }
-
     // Unlit materials (without a shadow multiplier) never receive shadows.
     auto const specKeys = FEngine::getMaterialCompileDynamicSpecConstKey(
-            downcast(view), downcast(material), /* shadowReceiver= */ utils::tribool{});
+            downcast(view), downcast(material), /* shadowReceiver= */ utils::tribool{},
+            /* skinning= */ utils::tribool(true));
     EXPECT_FALSE(specKeys.empty());
     for (auto const specKey : specKeys) {
         EXPECT_FALSE(specKey.hasShadowReceiver());
+        EXPECT_TRUE(specKey.hasSkinningOrMorphing());
     }
 
     engine->destroy(view);
@@ -428,15 +419,33 @@ TEST(Material, CompileLitMaterialWithShadowReceiverEnabled) {
     ASSERT_NE(material, nullptr);
 
     auto const specKeys = FEngine::getMaterialCompileDynamicSpecConstKey(
-            downcast(view), downcast(material), /* shadowReceiver= */ utils::tribool(true));
+            downcast(view), downcast(material), /* shadowReceiver= */ utils::tribool(true),
+            /* skinning= */ utils::tribool(false));
     ASSERT_EQ(specKeys.size(), 1u);
     EXPECT_TRUE(specKeys[0].hasShadowReceiver());
+    EXPECT_FALSE(specKeys[0].hasSkinningOrMorphing());
 
     auto const allSpecKeys = FEngine::getMaterialCompileDynamicSpecConstKey(
-            downcast(view), downcast(material), /* shadowReceiver= */ utils::tribool{});
+            downcast(view), downcast(material), /* shadowReceiver= */ utils::tribool{},
+            /* skinning= */ utils::tribool(false));
     ASSERT_EQ(allSpecKeys.size(), 2u);
     EXPECT_FALSE(allSpecKeys[0].hasShadowReceiver());
     EXPECT_TRUE(allSpecKeys[1].hasShadowReceiver());
+
+    // One key per (shadow receiver, skinning) combination.
+    auto const everySpecKey = FEngine::getMaterialCompileDynamicSpecConstKey(
+            downcast(view), downcast(material), /* shadowReceiver= */ utils::tribool{},
+            /* skinning= */ utils::tribool{});
+    ASSERT_EQ(everySpecKey.size(), 4u);
+    for (bool const shadowReceiver : { false, true }) {
+        for (bool const skinning : { false, true }) {
+            EXPECT_EQ(std::count_if(everySpecKey.begin(), everySpecKey.end(),
+                    [=](DynamicSpecConstKey const key) {
+                        return key.hasShadowReceiver() == shadowReceiver &&
+                               key.hasSkinningOrMorphing() == skinning;
+                    }), 1);
+        }
+    }
 
     FEngine const& fengine = downcast(*engine);
     MaterialDefinition const& definition = downcast(material)->getDefinition();
@@ -467,8 +476,7 @@ TEST(Material, CompileLitMaterialWithShadowReceiverEnabled) {
     EXPECT_FALSE(downcast(view)->hasShadowing());
     bool hasStandardVariant = false;
     for (auto const v : FEngine::getMaterialCompileVariants(
-                 downcast(view), downcast(material),
-                 /* skinning= */ utils::tribool(false))) {
+                 downcast(view), downcast(material))) {
         if (Variant::isValidStandardVariant(v)) {
             hasStandardVariant = true;
             EXPECT_TRUE(Variant::isShadowSampler2DVariant(v));
@@ -487,9 +495,8 @@ TEST(MaterialVariant, DynamicLightingSpecKeySupportsStandardVariants) {
 
     constexpr Variant::type_t STANDARD_VARIANTS[] = {
             0,
-            Variant::SKN,
+            Variant::STE,
             Variant::S2D,
-            Variant::S2D | Variant::SKN,
             Variant::S2D | Variant::STE,
     };
 
@@ -561,7 +568,7 @@ TEST(MaterialVariant, ExtraDirectionalLightsRequireDirectionalLighting) {
 
     auto const validKeys = DynamicSpecConstKey::getValidKeys(
             Variant{}, MaterialDomain::SURFACE, true);
-    EXPECT_EQ(validKeys.size, 24);
+    EXPECT_EQ(validKeys.size, 48);
     for (auto const key : validKeys) {
         EXPECT_FALSE(key.hasExtraDirectionalLights() && !key.hasDirectionalLighting());
     }
@@ -576,7 +583,7 @@ TEST(MaterialVariant, FogSpecKeyIsOnlyValidForColorSurfaceVariants) {
         EXPECT_TRUE(DynamicSpecConstKey::isValidProgramSpecKey(
                 Variant{}, fog, MaterialDomain::SURFACE, isLit));
         EXPECT_TRUE(DynamicSpecConstKey::isValidProgramSpecKey(
-                Variant(Variant::S2D | Variant::SKN), fog, MaterialDomain::SURFACE, isLit));
+                Variant(Variant::S2D | Variant::STE), fog, MaterialDomain::SURFACE, isLit));
         EXPECT_TRUE(DynamicSpecConstKey::filterProgramSpecKey(
                 Variant{}, fog, MaterialDomain::SURFACE, isLit).hasFog());
     }
@@ -600,18 +607,18 @@ TEST(MaterialVariant, FogSpecKeyIsOnlyValidForColorSurfaceVariants) {
     EXPECT_TRUE(DynamicSpecConstKey::filterUserVariant(
             fog, UserVariantFilterMask(UserVariantFilterBit::SSR)).hasFog());
 
-    // Unlit surface materials only have the fog specialization.
+    // Unlit surface materials only have the fog and skinning specializations.
     auto const unlitKeys = DynamicSpecConstKey::getValidKeys(
             Variant{}, MaterialDomain::SURFACE, false);
-    EXPECT_EQ(unlitKeys.size, 2);
+    EXPECT_EQ(unlitKeys.size, 4);
 }
 
 TEST(MaterialVariant, ShadowReceiverSpecKeyIsOnlyValidForLitColorSurfaceVariants) {
     DynamicSpecConstKey shadowReceiver;
     shadowReceiver.setShadowReceiver(true);
 
-    for (Variant::type_t const key : { Variant::type_t(0), Variant::SKN, Variant::S2D,
-                 Variant::type_t(Variant::S2D | Variant::SKN | Variant::STE) }) {
+    for (Variant::type_t const key : { Variant::type_t(0), Variant::STE, Variant::S2D,
+                 Variant::type_t(Variant::S2D | Variant::STE) }) {
         EXPECT_TRUE(DynamicSpecConstKey::isValidProgramSpecKey(
                 Variant(key), shadowReceiver, MaterialDomain::SURFACE, true)) << +key;
         EXPECT_TRUE(DynamicSpecConstKey::filterProgramSpecKey(
@@ -640,6 +647,32 @@ TEST(MaterialVariant, ShadowReceiverSpecKeyIsOnlyValidForLitColorSurfaceVariants
             UserVariantFilterMask(UserVariantFilterBit::SHADOW_RECEIVER)).hasShadowReceiver());
     EXPECT_TRUE(DynamicSpecConstKey::filterUserVariant(shadowReceiver,
             UserVariantFilterMask(UserVariantFilterBit::VSM)).hasShadowReceiver());
+}
+
+TEST(MaterialVariant, SkinningSpecKeyIsValidForEverySurfaceVariant) {
+    DynamicSpecConstKey skinning;
+    skinning.setSkinningOrMorphing(true);
+
+    // Unlike the other specializations, skinning also applies to depth and SSR programs.
+    for (Variant::type_t const key : { Variant::type_t(0), Variant::S2D, Variant::DEPTH_VARIANT,
+                 Variant::type_t(Variant::DEP | Variant::PCK), Variant::SPECIAL_SSR_VARIANT,
+                 Variant::SPECIAL_MOT_VARIANT }) {
+        for (bool const isLit : { false, true }) {
+            EXPECT_TRUE(DynamicSpecConstKey::isValidProgramSpecKey(
+                    Variant(key), skinning, MaterialDomain::SURFACE, isLit)) << +key;
+        }
+    }
+    EXPECT_FALSE(DynamicSpecConstKey::isValidProgramSpecKey(
+            Variant{}, skinning, MaterialDomain::POST_PROCESS, false));
+
+    // It's the only specialization of depth programs.
+    EXPECT_EQ(DynamicSpecConstKey::getValidKeys(
+            Variant(Variant::DEPTH_VARIANT), MaterialDomain::SURFACE, true).size, 2);
+
+    EXPECT_FALSE(DynamicSpecConstKey::filterUserVariant(skinning,
+            UserVariantFilterMask(UserVariantFilterBit::SKINNING)).hasSkinningOrMorphing());
+    EXPECT_TRUE(DynamicSpecConstKey::filterUserVariant(skinning,
+            UserVariantFilterMask(UserVariantFilterBit::FOG)).hasSkinningOrMorphing());
 }
 
 TEST(Material, SsrFilteredLitMaterialContainsPunctualShadowPrograms) {
@@ -673,9 +706,7 @@ TEST(Material, SsrFilteredLitMaterialContainsPunctualShadowPrograms) {
     dynamicLightingAndShadowReceiver.setShadowReceiver(true);
     constexpr Variant::type_t STANDARD_VARIANTS[] = {
             0,
-            Variant::SKN,
             Variant::S2D,
-            Variant::S2D | Variant::SKN,
     };
 
     for (Variant::type_t const key : STANDARD_VARIANTS) {
@@ -785,6 +816,71 @@ TEST(Material, ShadowReceiverFilteredMaterialRejectsShadowReceiverSpecKey) {
     Engine::destroy(engine);
 }
 
+TEST(Material, SkinningFilteredMaterialIsDrawnWithoutSkinning) {
+    Engine* engine = Engine::create(Engine::Backend::NOOP);
+    FEngine const& fengine = downcast(*engine);
+    DynamicSpecConstKey skinning;
+    skinning.setSkinningOrMorphing(true);
+
+    for (UserVariantFilterMask const filter :
+            { UserVariantFilterMask(0), UserVariantFilterMask(UserVariantFilterBit::SKINNING) }) {
+        SCOPED_TRACE(testing::Message() << "filter=" << filter);
+        bool const supported = filter == 0;
+
+        filamat::MaterialBuilder builder;
+        builder.init();
+        builder.name("LitMaterial");
+        builder.shading(Shading::LIT);
+        builder.variantFilter(filter);
+        filamat::Package result = builder.build(engine->getJobSystem());
+        ASSERT_TRUE(result.isValid());
+        Material* material = Material::Builder()
+                                     .package(result.getData(), result.getSize())
+                                     .build(*engine);
+        ASSERT_NE(material, nullptr);
+
+        FMaterial const* const fmaterial = downcast(material);
+        MaterialDefinition const& definition = fmaterial->getDefinition();
+        EXPECT_EQ(definition.isSkinningSupported(), supported);
+        EXPECT_EQ(fmaterial->hasSkinningCode(Variant{}), supported);
+
+        // The request is never rejected: the material resolves it to a program it has.
+        for (Variant::type_t const key : { Variant::type_t(0), Variant::S2D,
+                     Variant::DEPTH_VARIANT, Variant::SPECIAL_SSR_VARIANT }) {
+            auto const resolved = definition.resolveProgram(Variant(key), skinning);
+            EXPECT_EQ(resolved.variant, Variant(key)) << +key;
+            EXPECT_EQ(resolved.specKey.hasSkinningOrMorphing(), supported) << +key;
+        }
+        for (Variant::type_t const key : { Variant::type_t(0), Variant::S2D }) {
+            EXPECT_TRUE(definition.isValidProgram(Variant(key), DynamicSpecConstKey{},
+                    fengine.getShaderModel(), fengine.isStereoSupported())) << +key;
+            // Without skinning code, the skinning specialization would be a duplicate program.
+            EXPECT_EQ(definition.isValidProgram(Variant(key), skinning,
+                    fengine.getShaderModel(), fengine.isStereoSupported()), supported) << +key;
+        }
+
+        // The depth pass draws this material with the default material's programs.
+        Variant const depth(Variant::DEPTH_VARIANT);
+        ASSERT_TRUE(fmaterial->isSharedVariant(depth));
+        EXPECT_TRUE(fmaterial->hasSkinningCode(depth));
+
+        if (supported) {
+            // ESSL 1.0 packages have no skinning code either (cannot be loaded directly here).
+            auto& mutableDefinition = const_cast<MaterialDefinition&>(definition);
+            mutableDefinition.isEssl1 = true;
+            mutableDefinition.updateProgramKeyMasks();
+            EXPECT_FALSE(definition.isSkinningSupported());
+            EXPECT_FALSE(definition.resolveProgram(Variant{}, skinning)
+                    .specKey.hasSkinningOrMorphing());
+            mutableDefinition.isEssl1 = false;
+            mutableDefinition.updateProgramKeyMasks();
+        }
+
+        engine->destroy(material);
+    }
+    Engine::destroy(engine);
+}
+
 TEST(Material, VsmFilteredMaterialKeepsS2dProgramsWithoutShadowing) {
     Engine* engine = Engine::create(Engine::Backend::NOOP);
 
@@ -816,8 +912,7 @@ TEST(Material, VsmFilteredMaterialKeepsS2dProgramsWithoutShadowing) {
             fengine.getShaderModel(), fengine.isStereoSupported()));
 
     // Non-PCF views keep the S2D variant, but without shadow receiving (no shadowing code).
-    for (Variant::type_t const key :
-            { Variant::S2D, Variant::type_t(Variant::S2D | Variant::SKN) }) {
+    for (Variant::type_t const key : { Variant::S2D }) {
         Variant const requested(key);
         auto const resolved = definition.resolveProgram(requested, shadowReceiver);
         Variant const variant = resolved.variant;
@@ -845,8 +940,12 @@ static void checkResolveProgram(MaterialDefinition const& definition, FEngine co
     size_t const variantCount =
             definition.hasSurfaceVariants() ? VARIANT_COUNT : POST_PROCESS_VARIANT_COUNT;
     for (size_t v = 0; v < variantCount; v++) {
+        Variant const variant{ Variant::type_t(v) };
+        if (definition.hasSurfaceVariants() && variant.hasSkinningOrMorphing()) {
+            // resolveProgram() doesn't accept SKN, which is a spec constant.
+            continue;
+        }
         for (size_t k = 0; k < DYNAMIC_SPEC_CONST_KEY_COUNT; k++) {
-            Variant const variant{ Variant::type_t(v) };
             DynamicSpecConstKey const specKey{ DynamicSpecConstKey::type_t(k) };
             auto const resolved = definition.resolveProgram(variant, specKey);
 
@@ -938,11 +1037,11 @@ TEST(Material, ResolveProgramIsIdempotentAndValid) {
 
             // S2D falls back to the regular variant without shadow receiving; PCF is unaffected.
             auto const fallback = definition.resolveProgram(
-                    Variant(Variant::S2D | Variant::SKN), shadowReceiver);
-            EXPECT_EQ(fallback.variant, Variant(Variant::SKN));
+                    Variant(Variant::S2D | Variant::STE), shadowReceiver);
+            EXPECT_EQ(fallback.variant, Variant(Variant::STE));
             EXPECT_FALSE(fallback.specKey.hasShadowReceiver());
-            auto const pcf = definition.resolveProgram(Variant(Variant::SKN), shadowReceiver);
-            EXPECT_EQ(pcf.variant, Variant(Variant::SKN));
+            auto const pcf = definition.resolveProgram(Variant(Variant::STE), shadowReceiver);
+            EXPECT_EQ(pcf.variant, Variant(Variant::STE));
             EXPECT_EQ(pcf.specKey.hasShadowReceiver(), definition.isShadowReceiverSupported());
             // The depth variants use the same bit as S2D for MNT; the fallback must not touch them.
             Variant const depthMoments(Variant::DEP | Variant::MNT);
@@ -1023,7 +1122,8 @@ TEST(Material, CompileUnlitMaterialShadowMultiplierWithShadowReceiverEnabled) {
     ASSERT_NE(material, nullptr);
 
     auto const specKeys = FEngine::getMaterialCompileDynamicSpecConstKey(
-            downcast(view), downcast(material), /* shadowReceiver= */ utils::tribool(true));
+            downcast(view), downcast(material), /* shadowReceiver= */ utils::tribool(true),
+            /* skinning= */ utils::tribool(false));
     bool hasShadowReceiver = false;
     for (auto const specKey : specKeys) {
         if (specKey.hasShadowReceiver()) {
@@ -1062,12 +1162,11 @@ TEST(Material, CompileVariantsIncludeMotionVectorsWhenEnabled) {
     FEngine const& fengine = downcast(*engine);
     FView const* const fview = downcast(view);
     Variant const motionVectors{ Variant::SPECIAL_MOT_VARIANT };
-    Variant const skinnedMotionVectors{ Variant::SPECIAL_MOT_VARIANT | Variant::SKN };
 
     // Motion vectors are disabled by default.
     EXPECT_FALSE(view->getMotionVectorsOptions().enabled);
     EXPECT_FALSE(fview->evaluateMotionVectorsActive(fengine));
-    EXPECT_TRUE(getMotionVectorsCompileVariants(view, material, utils::tribool{}).empty());
+    EXPECT_TRUE(getMotionVectorsCompileVariants(view, material).empty());
 
     View::MotionVectorsOptions options;
     options.enabled = true;
@@ -1077,32 +1176,32 @@ TEST(Material, CompileVariantsIncludeMotionVectorsWhenEnabled) {
     // The per-frame state is only latched by prepare().
     EXPECT_FALSE(fview->isMotionVectorsActive());
 
-    auto variants = getMotionVectorsCompileVariants(view, material, utils::tribool(false));
+    auto const variants = getMotionVectorsCompileVariants(view, material);
     ASSERT_EQ(variants.size(), 1u);
     EXPECT_EQ(variants[0], motionVectors);
 
-    variants = getMotionVectorsCompileVariants(view, material, utils::tribool(true));
-    ASSERT_EQ(variants.size(), 1u);
-    EXPECT_EQ(variants[0], skinnedMotionVectors);
-
-    variants = getMotionVectorsCompileVariants(view, material, utils::tribool{});
-    ASSERT_EQ(variants.size(), 2u);
-    EXPECT_EQ(variants[0], motionVectors);
-    EXPECT_EQ(variants[1], skinnedMotionVectors);
-
-    // Worst case: 2 color + 2 depth + 2 motion vectors variants.
-    auto const allVariants = FEngine::getMaterialCompileVariants(fview, downcast(material),
+    // Skinning is a specialization of that variant.
+    DynamicSpecConstKey skinning;
+    skinning.setSkinningOrMorphing(true);
+    auto const specKeys = FEngine::getMaterialCompileDynamicSpecConstKey(fview,
+            downcast(material), /* shadowReceiver= */ utils::tribool(false),
             /* skinning= */ utils::tribool{});
-    EXPECT_EQ(allVariants.size(), 6u);
+    ASSERT_EQ(specKeys.size(), 2u);
+    EXPECT_FALSE(specKeys[0].hasSkinningOrMorphing());
+    EXPECT_TRUE(specKeys[1].hasSkinningOrMorphing());
+
+    // Worst case: color, depth and motion vectors variants.
+    auto const allVariants = FEngine::getMaterialCompileVariants(fview, downcast(material));
+    EXPECT_EQ(allVariants.size(), 3u);
 
     // Standard materials omit motion vectors shaders from their package and render them using the
     // default material's programs.
     MaterialDefinition const& definition = downcast(material)->getDefinition();
     EXPECT_FALSE(definition.hasCustomDepthShader);
-    for (Variant const variant : { motionVectors, skinnedMotionVectors }) {
-        EXPECT_FALSE(definition.isValidProgram(variant, DynamicSpecConstKey{},
+    for (DynamicSpecConstKey const specKey : { DynamicSpecConstKey{}, skinning }) {
+        EXPECT_FALSE(definition.isValidProgram(motionVectors, specKey,
                 fengine.getShaderModel(), fengine.isStereoSupported()));
-        EXPECT_TRUE(downcast(material)->isValidProgram(variant, DynamicSpecConstKey{},
+        EXPECT_TRUE(downcast(material)->isValidProgram(motionVectors, specKey,
                 fengine.getShaderModel(), fengine.isStereoSupported()));
     }
     EXPECT_TRUE(downcast(material)->hasMotionVectorsVariant());
@@ -1112,7 +1211,7 @@ TEST(Material, CompileVariantsIncludeMotionVectorsWhenEnabled) {
     // Motion vectors are only consumed by post-processing.
     view->setPostProcessingEnabled(false);
     EXPECT_FALSE(fview->evaluateMotionVectorsActive(fengine));
-    EXPECT_TRUE(getMotionVectorsCompileVariants(view, material, utils::tribool{}).empty());
+    EXPECT_TRUE(getMotionVectorsCompileVariants(view, material).empty());
 
     engine->destroy(view);
     engine->destroy(material);
@@ -1167,27 +1266,27 @@ TEST(Material, MotionVectorsCompileVariantsFollowRenderedPrograms) {
     options.enabled = true;
     view->setMotionVectorsOptions(options);
 
-    // A material with its own motion vectors programs gets both warm-up variants.
+    // A material with its own motion vectors programs gets the warm-up variant.
     Material* masked = buildUnlitMaterial(*engine, BlendingMode::MASKED, 0);
     ASSERT_NE(masked, nullptr);
-    EXPECT_EQ(getMotionVectorsCompileVariants(view, masked, utils::tribool{}).size(), 2u);
+    EXPECT_EQ(getMotionVectorsCompileVariants(view, masked).size(), 1u);
 
     // A material without them is always drawn depth-only in the motion vectors pass: no warm-up.
     Material* maskedFiltered =
             buildUnlitMaterial(*engine, BlendingMode::MASKED, motionVectorsFilter);
     ASSERT_NE(maskedFiltered, nullptr);
-    EXPECT_TRUE(getMotionVectorsCompileVariants(view, maskedFiltered, utils::tribool{}).empty());
+    EXPECT_TRUE(getMotionVectorsCompileVariants(view, maskedFiltered).empty());
     EXPECT_FALSE(downcast(maskedFiltered)->isValidProgram(Variant{ Variant::SPECIAL_MOT_VARIANT },
             DynamicSpecConstKey{}, sm, stereo));
 
-    // A material that renders them with the default material's programs gets both warm-up
-    // variants, which are valid programs for it although its package doesn't have them, so that
-    // Material::compile() prepares them.
+    // A material that renders them with the default material's programs gets the warm-up
+    // variant, which is a valid program for it although its package doesn't have it, so that
+    // Material::compile() prepares it.
     Material* opaqueFiltered =
             buildUnlitMaterial(*engine, BlendingMode::OPAQUE, motionVectorsFilter);
     ASSERT_NE(opaqueFiltered, nullptr);
-    auto const variants = getMotionVectorsCompileVariants(view, opaqueFiltered, utils::tribool{});
-    ASSERT_EQ(variants.size(), 2u);
+    auto const variants = getMotionVectorsCompileVariants(view, opaqueFiltered);
+    ASSERT_EQ(variants.size(), 1u);
     for (Variant const variant : variants) {
         EXPECT_FALSE(downcast(opaqueFiltered)->getDefinition().isValidProgram(variant,
                 DynamicSpecConstKey{}, sm, stereo));
@@ -1198,7 +1297,7 @@ TEST(Material, MotionVectorsCompileVariantsFollowRenderedPrograms) {
     // Translucent materials keep them, since their instances can write depth.
     Material* translucent = buildUnlitMaterial(*engine, BlendingMode::TRANSPARENT, 0);
     ASSERT_NE(translucent, nullptr);
-    EXPECT_EQ(getMotionVectorsCompileVariants(view, translucent, utils::tribool{}).size(), 2u);
+    EXPECT_EQ(getMotionVectorsCompileVariants(view, translucent).size(), 1u);
 
     engine->destroy(view);
     engine->destroy(masked);
@@ -1217,7 +1316,8 @@ TEST(Material, MotionVectorsOmittedWhenSharedOrFragmentStandard) {
     bool const stereo = fengine.isStereoSupported();
 
     Variant const mot{ Variant::SPECIAL_MOT_VARIANT };
-    Variant const skinnedMot{ Variant::SPECIAL_MOT_VARIANT | Variant::SKN };
+    DynamicSpecConstKey skinning;
+    skinning.setSkinningOrMorphing(true);
 
     // 1. A material with custom varyings and a vertex shader that only modifies UVs/custom
     // varyings (not vertex position) has hasCustomDepthShader == false and omits both MOT VS and
@@ -1248,10 +1348,8 @@ TEST(Material, MotionVectorsOmittedWhenSharedOrFragmentStandard) {
 
         EXPECT_FALSE(fmat->getDefinition().hasCustomDepthShader);
         EXPECT_FALSE(parser.hasShader(sm, mot, backend::ShaderStage::VERTEX));
-        EXPECT_FALSE(parser.hasShader(sm, skinnedMot, backend::ShaderStage::VERTEX));
         EXPECT_FALSE(parser.hasShader(sm, mot, backend::ShaderStage::FRAGMENT));
         EXPECT_TRUE(fmat->isSharedVariant(mot));
-        EXPECT_TRUE(fmat->isSharedVariant(skinnedMot));
         EXPECT_TRUE(fmat->hasMotionVectorsVariant());
 
         engine->destroy(mat);
@@ -1280,17 +1378,15 @@ TEST(Material, MotionVectorsOmittedWhenSharedOrFragmentStandard) {
 
         EXPECT_TRUE(fmat->getDefinition().hasCustomDepthShader);
         EXPECT_TRUE(parser.hasShader(sm, mot, backend::ShaderStage::VERTEX));
-        EXPECT_TRUE(parser.hasShader(sm, skinnedMot, backend::ShaderStage::VERTEX));
         EXPECT_FALSE(parser.hasShader(sm, mot, backend::ShaderStage::FRAGMENT));
         EXPECT_FALSE(fmat->isSharedVariant(mot));
         EXPECT_TRUE(fmat->getDefinition().isValidProgram(mot, DynamicSpecConstKey{}, sm, stereo));
-        EXPECT_TRUE(fmat->getDefinition().isValidProgram(skinnedMot, DynamicSpecConstKey{}, sm,
-                stereo));
+        EXPECT_TRUE(fmat->getDefinition().isValidProgram(mot, skinning, sm, stereo));
         EXPECT_TRUE(fmat->hasMotionVectorsVariant());
         EXPECT_TRUE(bool(fmat->getPrograms().prepareProgram(
                 driver, mot, DynamicSpecConstKey{}, backend::CompilerPriorityQueue::HIGH)));
         EXPECT_TRUE(bool(fmat->getPrograms().prepareProgram(
-                driver, skinnedMot, DynamicSpecConstKey{}, backend::CompilerPriorityQueue::HIGH)));
+                driver, mot, skinning, backend::CompilerPriorityQueue::HIGH)));
 
         engine->destroy(mat);
     }
@@ -1319,7 +1415,6 @@ TEST(Material, MotionVectorsOmittedWhenSharedOrFragmentStandard) {
 
         EXPECT_TRUE(fmat->getDefinition().hasCustomDepthShader);
         EXPECT_TRUE(parser.hasShader(sm, mot, backend::ShaderStage::VERTEX));
-        EXPECT_TRUE(parser.hasShader(sm, skinnedMot, backend::ShaderStage::VERTEX));
         EXPECT_TRUE(parser.hasShader(sm, mot, backend::ShaderStage::FRAGMENT));
         EXPECT_TRUE(fmat->hasMotionVectorsVariant());
 
@@ -1350,13 +1445,11 @@ TEST(Material, FeatureLevel0PackageHasNoEssl1MotionVectorsShaders) {
     constexpr backend::ShaderModel sm = backend::ShaderModel::MOBILE;
     Variant const depth{ Variant::DEP };
     Variant const motionVectors{ Variant::SPECIAL_MOT_VARIANT };
-    Variant const skinnedMotionVectors{ Variant::SPECIAL_MOT_VARIANT | Variant::SKN };
 
     // The ESSL3 shaders are used at feature level 1 and above and include motion vectors.
     MaterialParser essl3({ backend::ShaderLanguage::ESSL3 }, package.getData(), package.getSize());
     ASSERT_EQ(essl3.parse(), MaterialParser::ParseResult::SUCCESS);
     EXPECT_TRUE(essl3.hasShader(sm, motionVectors, ShaderStage::VERTEX));
-    EXPECT_TRUE(essl3.hasShader(sm, skinnedMotionVectors, ShaderStage::VERTEX));
     EXPECT_TRUE(essl3.hasShader(sm, motionVectors, ShaderStage::FRAGMENT));
 
     // The ESSL1 shaders are only used at feature level 0, which doesn't support motion vectors.
@@ -1365,7 +1458,6 @@ TEST(Material, FeatureLevel0PackageHasNoEssl1MotionVectorsShaders) {
     EXPECT_TRUE(essl1.hasShader(sm, depth, ShaderStage::VERTEX));
     EXPECT_TRUE(essl1.hasShader(sm, depth, ShaderStage::FRAGMENT));
     EXPECT_FALSE(essl1.hasShader(sm, motionVectors, ShaderStage::VERTEX));
-    EXPECT_FALSE(essl1.hasShader(sm, skinnedMotionVectors, ShaderStage::VERTEX));
     EXPECT_FALSE(essl1.hasShader(sm, motionVectors, ShaderStage::FRAGMENT));
 }
 
@@ -1627,6 +1719,88 @@ TEST_P(SpecializedInstanceLifetimeTest, DestroyInstanceKeepsMaterialDefinition) 
     engine->destroy(sameMaterial);
     engine->destroy(material);
     Engine::destroy(engine);
+}
+
+TEST(Material, SkinnedDepthProgramCacheLifecycle) {
+    Variant const depth{ Variant::DEPTH_VARIANT };
+    DynamicSpecConstKey skinning;
+    skinning.setSkinningOrMorphing(true);
+
+    for (bool const enableProgramCache : { false, true }) {
+        SCOPED_TRACE(testing::Message() << "enableProgramCache=" << enableProgramCache);
+        Engine* engine = Engine::Builder()
+                                 .backend(Engine::Backend::NOOP)
+                                 .feature("engine.enable_program_cache", enableProgramCache)
+                                 .build();
+        ASSERT_NE(engine, nullptr);
+        FEngine& fengine = downcast(*engine);
+        FEngine::DriverApi& driver = fengine.getDriverApi();
+
+        // The default material precaches both rigid and skinned depth programs at init.
+        FMaterial const* const defaultMaterial = fengine.getDefaultMaterial();
+        ASSERT_NE(defaultMaterial, nullptr);
+        ProgramSlotMap const& defaultSlotMap =
+                defaultMaterial->getDefinition().getProgramSlotMap();
+        EXPECT_TRUE(bool(defaultMaterial->getPrograms().getPrograms()[
+                defaultSlotMap.map(depth, DynamicSpecConstKey{})]));
+        EXPECT_TRUE(bool(defaultMaterial->getPrograms().getPrograms()[
+                defaultSlotMap.map(depth, skinning)]));
+#if defined(FILAMENT_SUPPORTS_MOTION_VECTORS)
+        // Motion vectors programs aren't precached at init, but must still be acquired in the
+        // program cache so preparing the skinned specialization succeeds.
+        Variant const mot{ Variant::SPECIAL_MOT_VARIANT };
+        EXPECT_TRUE(bool(defaultMaterial->getPrograms().prepareProgram(
+                driver, mot, skinning, backend::CompilerPriorityQueue::HIGH)));
+#endif
+
+        filamat::MaterialBuilder builder;
+        builder.init();
+        builder.name("SkinnedDepthLifecycle");
+        builder.shading(Shading::UNLIT);
+        builder.blending(BlendingMode::MASKED);
+        builder.constant("probe", filamat::MaterialBuilder::ConstantType::INT, int32_t(0));
+        builder.material(R"(
+            void material(inout MaterialInputs material) {
+                prepareMaterial(material);
+                material.baseColor = vec4(1.0);
+            }
+        )");
+        filamat::Package const pkg = builder.build(engine->getJobSystem());
+        ASSERT_TRUE(pkg.isValid());
+
+        Material* const material =
+                Material::Builder().package(pkg.getData(), pkg.getSize()).build(*engine);
+        ASSERT_NE(material, nullptr);
+        FMaterial* const fmaterial = downcast(material);
+        ASSERT_TRUE(fmaterial->getDefinition().hasCustomDepthShader);
+        ProgramSlotMap const& slotMap = fmaterial->getDefinition().getProgramSlotMap();
+        size_t const depthSkinnedSlot = slotMap.map(depth, skinning);
+
+        auto const h1 = fmaterial->getPrograms().prepareProgram(
+                driver, depth, skinning, backend::CompilerPriorityQueue::HIGH);
+        EXPECT_TRUE(bool(h1));
+        EXPECT_EQ(fmaterial->getPrograms().getPrograms()[depthSkinnedSlot], h1);
+
+        // Changing a specialization constant releases and clears the old skinned depth slot.
+        fmaterial->getPrograms().setConstants({ { "probe", int32_t(1) } });
+        EXPECT_FALSE(bool(fmaterial->getPrograms().getPrograms()[depthSkinnedSlot]));
+        EXPECT_TRUE(bool(fmaterial->getPrograms().prepareProgram(
+                driver, depth, skinning, backend::CompilerPriorityQueue::HIGH)));
+
+        // A specialized MaterialInstance acquires and releases its own skinned depth programs.
+        MaterialInstance* const instance = material->createInstance();
+        FMaterialInstance* const finstance = downcast(instance);
+        instance->setConstant("probe", int32_t(2));
+        EXPECT_TRUE(bool(finstance->prepareProgram(driver, depth, skinning,
+                backend::CompilerPriorityQueue::HIGH)));
+        instance->setConstant("probe", int32_t(3));
+        EXPECT_TRUE(bool(finstance->prepareProgram(driver, depth, skinning,
+                backend::CompilerPriorityQueue::HIGH)));
+
+        engine->destroy(instance);
+        engine->destroy(material);
+        Engine::destroy(engine);
+    }
 }
 
 TEST(Material, RejectMismatchedDescriptorBindingsAndLayout) {

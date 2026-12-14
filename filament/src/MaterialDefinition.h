@@ -36,6 +36,7 @@
 #include <backend/Program.h>
 
 #include <utils/compiler.h>
+#include <utils/debug.h>
 
 #include <tsl/robin_set.h>
 
@@ -205,6 +206,12 @@ struct MaterialDefinition {
         return hasShadowSampler2DVariant;
     }
 
+    // matc leaves the skinning and morphing code out on ESSL 1.0.
+    bool isSkinningSupported() const noexcept {
+        return hasSurfaceVariants() && !isEssl1 &&
+               !(variantFilterMask & UserVariantFilterMask(UserVariantFilterBit::SKINNING));
+    }
+
     struct ProgramKey {
         Variant variant;
         DynamicSpecConstKey specKey;
@@ -220,13 +227,16 @@ struct MaterialDefinition {
     // has for it. Only clears bits.
     ProgramKey resolveProgram(Variant const variant,
             DynamicSpecConstKey const specKey) const noexcept {
+        // SKN is a spec constant, no variant has it.
+        // TODO: remove with the SKN bit
+        assert_invariant(!hasSurfaceVariants() || !variant.hasSkinningOrMorphing());
         ProgramKeyMask const mask = programKeyMasks[getProgramKeyMaskIndex(variant)];
         return { variant & mask.variant, filterProgramSpecKey(specKey, mask) };
     }
 
     // Rebuilds programKeyMasks. The constructor calls it. Call it again after changing
-    // materialDomain, isVariantLit, variantFilterMask or hasShadowSampler2DVariant (only tests
-    // do), otherwise resolveProgram() and isValidProgram() keep using the old masks.
+    // materialDomain, isVariantLit, variantFilterMask, hasShadowSampler2DVariant or isEssl1 (only
+    // tests do), otherwise resolveProgram() and isValidProgram() keep using the old masks.
     void updateProgramKeyMasks() noexcept;
 
     backend::DescriptorSetLayout const& getPerViewDescriptorSetLayoutDescription(
@@ -273,6 +283,7 @@ struct MaterialDefinition {
     bool hasShadowMultiplier = false;
     bool hasCustomDepthShader = false;
     bool hasShadowSampler2DVariant = false;
+    bool isEssl1 = false;
     bool specularAntiAliasing = false;
     bool instanced = false;
 

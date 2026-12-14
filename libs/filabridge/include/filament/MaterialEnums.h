@@ -31,7 +31,7 @@
 namespace filament {
 
 // update this when a new version of filament wouldn't work with older materials
-static constexpr size_t MATERIAL_VERSION = 83;
+static constexpr size_t MATERIAL_VERSION = 84;
 
 // Those are the api levels that are used in the source material file (.mat)
 //
@@ -327,7 +327,15 @@ enum class UTILS_APIGEN_FLAGS UserVariantFilterBit : UserVariantFilterMask {
      * specializations from being compiled at runtime.
      */
     SHADOW_RECEIVER = 0x04,
-    SKINNING = 0x08,             //!< Skinning
+
+    /**
+     * Skinning and morphing
+     *
+     * \note Filtering this bit removes the skinning and morphing code from offline compiled
+     * materials (.filamat), so the material is always drawn without them. It also prevents
+     * skinning specializations from being compiled at runtime.
+     */
+    SKINNING = 0x08,
 
     /**
      * Fog

@@ -1521,7 +1521,7 @@ public:
      * @param view           The View in which the material will be rendered.
      * @param shadowReceiver Indicates whether to compile the shadow receiver specializations.
      *                       Pass \p utils::tribool::indeterminate to compile both permutations.
-     * @param skinning       Indicates whether to compile the skinning variants.
+     * @param skinning       Indicates whether to compile the skinning specializations.
      *                       Pass \p utils::tribool::indeterminate to compile both permutations.
      * @param handler        Handler to dispatch the callback or nullptr for the default handler.
      * @param callback       Callback called on the main thread when the compilation is done
@@ -1548,7 +1548,7 @@ public:
      * @param view           The View in which the material will be rendered.
      * @param shadowReceiver Indicates whether to compile the shadow receiver specializations.
      *                       Pass \p FeatureState::INDETERMINATE to compile both permutations.
-     * @param skinning       Indicates whether to compile the skinning variants.
+     * @param skinning       Indicates whether to compile the skinning specializations.
      *                       Pass \p FeatureState::INDETERMINATE to compile both permutations.
      * @param handler        Handler to dispatch the callback or nullptr for the default handler.
      * @param callback       Callback called on the main thread when the compilation is done

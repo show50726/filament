@@ -89,7 +89,8 @@ constexpr inline size_t depth_variant_count() noexcept {
     size_t count = 0;
     for (size_t i = 0; i < VARIANT_COUNT; i++) {
         Variant const variant(i);
-        if (Variant::isValidDepthVariant(variant)) {
+        if (Variant::isValidDepthVariant(variant) &&
+                Variant::filterVariant(variant, true) == variant) {
             count++;
         }
     }
@@ -119,7 +120,8 @@ constexpr auto get_depth_variants() noexcept {
     size_t count = 0;
     for (size_t i = 0; i < VARIANT_COUNT; i++) {
         Variant const variant(i);
-        if (Variant::isValidDepthVariant(variant)) {
+        if (Variant::isValidDepthVariant(variant) &&
+                Variant::filterVariant(variant, true) == variant) {
             variants[count++] = variant;
         }
     }

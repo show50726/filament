@@ -373,7 +373,7 @@ TEST_F(DeformationAndViewMemoryTest, SkinnedOnlyRenderableSkipsMorphUboAndBoneWe
     EXPECT_EQ(fEngine.getPerRenderableDescriptorSetLayout().getValidDescriptors(),
             ds.getValidDescriptors());
 
-    // SKINNING_OR_MORPHING variants always declare pushConstants.morphingBufferOffset; WebGPU
+    // Programs with the skinning code always declare pushConstants.morphingBufferOffset; WebGPU
     // requires immediate data at index 0 to be set even for skinned-only draws without morphing.
     {
         LockGuard const guard(mTrace.lock);
@@ -484,11 +484,12 @@ TEST_F(DeformationAndViewMemoryTest, MorphOnlyRenderableSkipsBoneUboAndBoneWeigh
                 ds.getValidDescriptors());
     }
 
-    // eStandard uses MorphTargetBuffer (MorphType::POSITION -> SKINNING_OR_MORPHING variant),
-    // while legacy .morphing(2) without a MorphTargetBuffer leaves MorphType::NONE.
+    // eStandard uses MorphTargetBuffer (MorphType::POSITION -> skinning specialization) and sets
+    // the push constant for each draw. Legacy .morphing(2) without a MorphTargetBuffer leaves
+    // MorphType::NONE, but its program still has the skinning code: it's set once per pipeline.
     {
         LockGuard const guard(mTrace.lock);
-        EXPECT_EQ(1u, mTrace.pushConstants.size());
+        EXPECT_EQ(2u, mTrace.pushConstants.size());
         for (PushConstantCall const& call : mTrace.pushConstants) {
             EXPECT_EQ(ShaderStage::VERTEX, call.stage);
             EXPECT_EQ(+PushConstantIds::MORPHING_BUFFER_OFFSET, call.index);
@@ -529,9 +530,11 @@ TEST_F(DeformationAndViewMemoryTest, SkinningBufferModePreservesDisabledSkinning
     renderFrame(view);
     EXPECT_TRUE(bool(rcm.getDescriptorSet(ci).getHandle()));
 
+    // The program without the skinning specialization still has the skinning code, so the push
+    // constant is set once for its pipeline.
     {
         LockGuard const guard(mTrace.lock);
-        EXPECT_TRUE(mTrace.pushConstants.empty());
+        EXPECT_EQ(1u, mTrace.pushConstants.size());
     }
 }
 

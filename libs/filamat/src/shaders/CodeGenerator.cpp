@@ -377,6 +377,12 @@ io::sstream& CodeGenerator::generateCommonProlog(io::sstream& out, ShaderStage c
                 false);
     }
 
+    // Unlike the constants above, this one applies to depth variants too.
+    generateSpecializationConstant(out, "RUNTIME_CONFIG_HAS_SKINNING_OR_MORPHING",
+            CONFIG_MAX_RESERVED_SPEC_CONSTANTS +
+                    +DynamicSpecializationConstants::RUNTIME_CONFIG_HAS_SKINNING_OR_MORPHING,
+            false);
+
     out << '\n';
     out << SHADERS_COMMON_DEFINES_GLSL_DATA;
 

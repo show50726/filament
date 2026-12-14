@@ -183,7 +183,13 @@ public class Material {
          * specializations from being compiled at runtime.</p>
          */
         public static final int SHADOW_RECEIVER = 0x4;
-        /** Skinning */
+        /**
+         * Skinning and morphing
+         *
+         * <p>Filtering this bit removes the skinning and morphing code from offline compiled
+         * materials (.filamat), so the material is always drawn without them. It also prevents
+         * skinning specializations from being compiled at runtime.</p>
+         */
         public static final int SKINNING = 0x8;
         /**
          * Fog

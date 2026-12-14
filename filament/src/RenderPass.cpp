@@ -510,13 +510,15 @@ void RenderPass::setupColorCommand(Command& cmdDraw, Variant variant, DynamicSpe
     keyDraw |= uint64_t(CustomCommand::PASS);
     keyDraw |= mi->getSortingKey(); // already all set-up for direct or'ing
     keyDraw |= makeField(variant.key, MATERIAL_VARIANT_KEY_MASK, MATERIAL_VARIANT_KEY_SHIFT);
-    // The fog and shadow receiver specializations are decided per renderable (see
+    // The fog, shadow receiver and skinning specializations are decided per renderable (see
     // generateCommands()), so unlike the per-view specialization constants they must participate
     // in the sort key, otherwise commands using different pipelines would interleave and cause
     // unnecessary pipeline switches.
     keyDraw |= makeField(dynamicSpecConstKey.hasFog(), MATERIAL_FOG_MASK, MATERIAL_FOG_SHIFT);
     keyDraw |= makeField(dynamicSpecConstKey.hasShadowReceiver(),
             MATERIAL_SHADOW_RECEIVER_MASK, MATERIAL_SHADOW_RECEIVER_SHIFT);
+    keyDraw |= makeField(dynamicSpecConstKey.hasSkinningOrMorphing(),
+            MATERIAL_SKINNING_MASK, MATERIAL_SKINNING_SHIFT);
     keyDraw |= makeField(rasterState.alphaToCoverage, BLENDING_MASK, BLENDING_SHIFT);
 
     cmdDraw.key = isBlendingCommand ? keyBlending : keyDraw;
@@ -724,7 +726,7 @@ RenderPass::Command* RenderPass::generateCommandsImpl(CommandTypeFlags extraFlag
         Variant renderableVariant{ variant };
         DynamicSpecConstKey renderableSpecKey{ specKey };
 
-        renderableVariant.setSkinning(hasSkinningOrMorphing);
+        renderableSpecKey.setSkinningOrMorphing(hasSkinningOrMorphing);
 
         FRenderableManager::SkinningBindingInfo const& skinning = soaSkinning[i];
         FRenderableManager::MorphingBindingInfo const& morphing = soaMorphing[i];
@@ -739,7 +741,6 @@ RenderPass::Command* RenderPass::generateCommandsImpl(CommandTypeFlags extraFlag
             cmd.key = uint64_t(Pass::DEPTH);
             cmd.key |= uint64_t(CustomCommand::PASS);
             cmd.key |= makeField(distanceBits >> 22u, Z_BUCKET_MASK, Z_BUCKET_SHIFT);
-            cmd.info.materialVariant.setSkinning(hasSkinningOrMorphing);
             cmd.info.rasterState.inverseFrontFaces = inverseFrontFaces;
         }
 
@@ -788,8 +789,8 @@ RenderPass::Command* RenderPass::generateCommandsImpl(CommandTypeFlags extraFlag
                 continue;
             }
 
-            // TODO: we should disable the SKN variant if this primitive doesn't have either
-            //       skinning or morphing.
+            // TODO: we should disable the skinning specialization if this primitive doesn't have
+            //       either skinning or morphing.
 
             FMaterial const* const ma = mi->getMaterial();
             cmd.info.mi = mi;
@@ -938,6 +939,8 @@ RenderPass::Command* RenderPass::generateCommandsImpl(CommandTypeFlags extraFlag
                 cmd.key |= mi->getSortingKey(); // already all set-up for direct or'ing
                 cmd.key |= makeField(cmd.info.materialVariant.key,
                         MATERIAL_VARIANT_KEY_MASK, MATERIAL_VARIANT_KEY_SHIFT);
+                cmd.key |= makeField(resolved.specKey.hasSkinningOrMorphing(),
+                        MATERIAL_SKINNING_MASK, MATERIAL_SKINNING_SHIFT);
 
                 *curr = cmd;
                 // cancel command if both front and back faces are culled, if asked to filter
@@ -1245,9 +1248,11 @@ void RenderPass::Executor::execute(FEngine const& engine, DriverApi& driver,
 
                 pipeline.program = mi->getProgram(info.materialVariant, info.dynamicSpecConstKey);
 
+                bool pipelineChanged = false;
                 if (UTILS_UNLIKELY(memcmp(&pipeline, &currentPipeline, sizeof(PipelineState)) != 0)) {
                     currentPipeline = pipeline;
                     driver.bindPipeline(pipeline);
+                    pipelineChanged = true;
                 }
 
                 if (UTILS_UNLIKELY(info.rph != currentPrimitiveHandle)) {
@@ -1264,10 +1269,12 @@ void RenderPass::Executor::execute(FEngine const& engine, DriverApi& driver,
                         +DescriptorSetBindingPoints::PER_RENDERABLE,
                         {{ offset, info.skinningOffset }, driver});
 
-                // Both skinning and morphing share Variant::SKINNING_OR_MORPHING, whose vertex shader
-                // declares pushConstants.morphingBufferOffset; WebGPU requires immediate data to
-                // be populated whenever the bound shader variant references it.
-                if (UTILS_UNLIKELY(info.materialVariant.hasSkinningOrMorphing())) {
+                // A vertex shader with the skinning and morphing code references
+                // pushConstants.morphingBufferOffset even when that specialization is off, and
+                // WebGPU requires referenced immediate data to be set. Skinned draws set it every
+                // time, the others once per pipeline.
+                if (UTILS_UNLIKELY(info.dynamicSpecConstKey.hasSkinningOrMorphing() ||
+                        (pipelineChanged && ma->hasSkinningCode(info.materialVariant)))) {
                     driver.setPushConstant(ShaderStage::VERTEX,
                             +PushConstantIds::MORPHING_BUFFER_OFFSET, int32_t(info.morphingOffset));
                 }

@@ -1397,7 +1397,8 @@ Description of the variants:
 - `directionalLighting`, used when a directional light is present in the scene
 - `dynamicLighting`, used when a non-directional light (point, spot, etc.) is present in the scene
 - `shadowReceiver`, used when an object can receive shadows
-- `skinning`, used when an object is animated using GPU skinning
+- `skinning`, used when an object is animated using GPU skinning or vertex morphing. This removes
+  the skinning and morphing code from the material, so such an object is drawn without animation
 - `fog`, used when global fog is applied to the scene
 - `vsm`, used when the View's shadow type is `VSM`, `DPCF` or `PCSS`. This removes the shaders
   that render the shadow maps for these shadow types, so the object must not cast shadows in such
@@ -2546,7 +2547,7 @@ material {
 
 vertex {
     void materialVertex(inout MaterialVertexInputs material) {
-        #if defined(VARIANT_HAS_SKINNING_OR_MORPHING)
+        #if defined(MATERIAL_HAS_SKINNING_OR_MORPHING)
             if ((object_uniforms_flagsChannels & FILAMENT_OBJECT_MORPHING_CUSTOM_BIT) != 0) {
                 morphData2(material.uv0, materialParams_uvMorph);
             }
@@ -3184,7 +3185,8 @@ variants:
 - `directionalLighting`, used when a directional light is present in the scene
 - `dynamicLighting`, used when a non-directional light (point, spot, etc.) is present in the scene
 - `shadowReceiver`, used when an object can receive shadows
-- `skinning`, used when an object is animated using GPU skinning or vertex morphing
+- `skinning`, used when an object is animated using GPU skinning or vertex morphing. This removes
+  the skinning and morphing code from the material, so such an object is drawn without animation
 - `fog`, used when global fog is applied to the scene
 - `vsm`, used when the View's shadow type is `VSM`, `DPCF` or `PCSS`. This removes the shaders
   that render the shadow maps for these shadow types, so the object must not cast shadows in such

@@ -1818,38 +1818,10 @@ bool* FEngine::getFeatureFlagPtr(std::string_view name, bool const allowConstant
 
 FixedCapacityVector<Variant> FEngine::getMaterialCompileVariants(
         FView const* view,
-        FMaterial const* material,
-        tribool const skinning) noexcept {
+        FMaterial const* material) noexcept {
 
-    // the maximum possible is 6 variants (2 color + 2 depth + 2 motion vectors)
-    auto variants = FixedCapacityVector<Variant>::with_capacity(6);
-
-    // apply() iteratively expands the `variants` vector by mutating existing elements
-    // in-place if `value` is determinate, or by duplicating them if `value` is indeterminate.
-    //
-    // @param start   The index in `variants` to begin the operation.
-    // @param value   The tribool state (false, true, or indeterminate) of the feature.
-    // @param setter  A pointer to a member function of Variant that sets the feature bit.
-    auto apply = [&variants](size_t const start, tribool const value, auto setter) {
-        if (value.is_indeterminate()) {
-            size_t const count = variants.size();
-            for (size_t i = start; i < count; ++i) {
-                // To maintain permutations, we first grab a copy of the variant
-                Variant v = variants[i];
-                // Mutate the original in-place for the `false` state
-                (variants[i].*setter)(false);
-                // Set the `true` state on our copy and push it as a new permutation
-                (v.*setter)(true);
-                variants.push_back(v);
-            }
-        } else {
-            // The feature is statically known, so just mutate all existing elements in-place
-            bool const b = value.is_true();
-            for (size_t i = start; i < variants.size(); ++i) {
-                (variants[i].*setter)(b);
-            }
-        }
-    };
+    // the maximum possible is 3 variants (color, depth and motion vectors)
+    auto variants = FixedCapacityVector<Variant>::with_capacity(3);
 
     // isMaterialLit means shading != Shading::UNLIT || hasShadowMultiplier;
     const bool isMaterialLit = material->getDefinition().isVariantLit;
@@ -1858,7 +1830,6 @@ FixedCapacityVector<Variant> FEngine::getMaterialCompileVariants(
     baseVariant.setStereo(view->hasStereo());
 
     variants.push_back(baseVariant);
-    apply(0, skinning, &Variant::setSkinning);
 
     Variant depthVariant{};
     if (isMaterialLit && view->hasShadowing()) {
@@ -1874,12 +1845,8 @@ FixedCapacityVector<Variant> FEngine::getMaterialCompileVariants(
     }
 
     if (Variant::isValidDepthVariant(depthVariant)) {
-        // if we have a valid depth variant, add the stereo and skinning bits
         depthVariant.setStereo(view->hasStereo());
-
-        size_t const depthStart = variants.size();
         variants.push_back(depthVariant);
-        apply(depthStart, skinning, &Variant::setSkinning);
     }
 
     // Use the options-derived state rather than isMotionVectorsActive(), which is only latched
@@ -1890,19 +1857,17 @@ FixedCapacityVector<Variant> FEngine::getMaterialCompileVariants(
             material->hasMotionVectorsVariant()) {
         Variant motionVectorsVariant{ Variant::DEPTH_VARIANT };
         motionVectorsVariant.setMotionVectors(true);
-        size_t const motionVectorsStart = variants.size();
         variants.push_back(motionVectorsVariant);
-        apply(motionVectorsStart, skinning, &Variant::setSkinning);
     }
 
     return variants;
 }
 
 FixedCapacityVector<DynamicSpecConstKey> FEngine::getMaterialCompileDynamicSpecConstKey(
-        FView const* view, FMaterial const* material, tribool const shadowReceiver) noexcept {
-    // Will add more as we turn more variants into spec constants
-    // the maximum possible is 2 keys (with and without shadow receiving)
-    auto keys = FixedCapacityVector<DynamicSpecConstKey>::with_capacity(2);
+        FView const* view, FMaterial const* material, tribool const shadowReceiver,
+        tribool const skinning) noexcept {
+    // the maximum possible is 4 keys (with and without shadow receiving and skinning)
+    auto keys = FixedCapacityVector<DynamicSpecConstKey>::with_capacity(4);
     DynamicSpecConstKey baseKey;
     const bool isMaterialLit = material->getDefinition().isVariantLit;
     baseKey.setDynamicLighting(isMaterialLit && view->hasDynamicLighting());
@@ -1911,17 +1876,30 @@ FixedCapacityVector<DynamicSpecConstKey> FEngine::getMaterialCompileDynamicSpecC
     // Note: fog can also be disabled per renderable (RenderableManager::setFogEnabled()); like
     // the variant-based precompile before it, we only precompile the view-level choice here.
     baseKey.setFog(view->hasFog());
+    keys.push_back(baseKey);
+
+    // Sets the feature on every key, or duplicates the keys to get both states when `value` is
+    // indeterminate.
+    auto apply = [&keys](tribool const value, auto setter) {
+        if (value.is_indeterminate()) {
+            size_t const count = keys.size();
+            for (size_t i = 0; i < count; ++i) {
+                DynamicSpecConstKey key = keys[i];
+                (keys[i].*setter)(false);
+                (key.*setter)(true);
+                keys.push_back(key);
+            }
+        } else {
+            for (DynamicSpecConstKey& key : keys) {
+                (key.*setter)(value.is_true());
+            }
+        }
+    };
 
     // Only respect shadowReceiver when the shading model is lit or hasShadowMultiplier.
-    if (isMaterialLit && shadowReceiver.is_indeterminate()) {
-        DynamicSpecConstKey shadowReceiverKey = baseKey;
-        shadowReceiverKey.setShadowReceiver(true);
-        keys.push_back(baseKey);
-        keys.push_back(shadowReceiverKey);
-    } else {
-        baseKey.setShadowReceiver(isMaterialLit && shadowReceiver.is_true());
-        keys.push_back(baseKey);
-    }
+    apply(isMaterialLit ? shadowReceiver : tribool(false),
+            &DynamicSpecConstKey::setShadowReceiver);
+    apply(skinning, &DynamicSpecConstKey::setSkinningOrMorphing);
 
     return keys;
 }
@@ -1934,9 +1912,9 @@ void FEngine::compile(
         tribool const skinning,
         CallbackHandler* handler,
         Invocable<void(Material*)>&& callback) {
-    auto const variants = getMaterialCompileVariants(view, material, skinning);
+    auto const variants = getMaterialCompileVariants(view, material);
     auto const dynamicSpecConstKeys =
-            getMaterialCompileDynamicSpecConstKey(view, material, shadowReceiver);
+            getMaterialCompileDynamicSpecConstKey(view, material, shadowReceiver, skinning);
     const_cast<FMaterial*>(material)->compile(priority, variants, dynamicSpecConstKeys, handler,
             std::move(callback));
 }

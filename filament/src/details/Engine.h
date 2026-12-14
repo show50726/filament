@@ -636,11 +636,11 @@ public:
 
     static utils::FixedCapacityVector<Variant> getMaterialCompileVariants(
         FView const* view,
-        FMaterial const* material,
-        utils::tribool skinning) noexcept;
+        FMaterial const* material) noexcept;
 
     static utils::FixedCapacityVector<DynamicSpecConstKey> getMaterialCompileDynamicSpecConstKey(
-        FView const* view, FMaterial const* material, utils::tribool shadowReceiver) noexcept;
+        FView const* view, FMaterial const* material, utils::tribool shadowReceiver,
+        utils::tribool skinning) noexcept;
 
 private:
     explicit FEngine(Builder const& builder);

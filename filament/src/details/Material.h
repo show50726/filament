@@ -109,6 +109,18 @@ public:
         return pDefaultMaterial->getDescriptorSetLayout();
     }
 
+    // Whether the program drawing this variant has the skinning and morphing code. A shared
+    // variant is drawn with the default material's program (see isSharedVariant()).
+    bool hasSkinningCode(Variant const variant) const noexcept {
+        if (isSharedVariant(variant)) {
+            FMaterial const* const pDefaultMaterial = mEngine.getDefaultMaterial();
+            if (UTILS_LIKELY(pDefaultMaterial)) {
+                return pDefaultMaterial->mDefinition.isSkinningSupported();
+            }
+        }
+        return mDefinition.isSkinningSupported();
+    }
+
     void compile(CompilerPriorityQueue priority,
             UserVariantFilterMask variantSpec,
             backend::CallbackHandler* handler,

@@ -70,7 +70,9 @@ void ShaderGenerator::generateSurfaceMaterialVariantDefines(io::sstream& out,
 
     switch (stage) {
         case ShaderStage::VERTEX:
-            if (hasSkinningOrMorphing(variant, featureLevel)) {
+            if (hasSkinningOrMorphing(variantFilter, featureLevel)) {
+                CodeGenerator::generateDefine(out, "MATERIAL_HAS_SKINNING_OR_MORPHING");
+                // Deprecated alias, some materials still test it.
                 CodeGenerator::generateDefine(out, "VARIANT_HAS_SKINNING_OR_MORPHING");
             }
             break;
@@ -451,7 +453,7 @@ std::string ShaderGenerator::createSurfaceVertexProgram(ShaderModel const shader
     generateSurfaceMaterialVariantProperties(vs, mProperties, mDefines);
 
     AttributeBitset attributes = material.requiredAttributes;
-    if (hasSkinningOrMorphing(variant, featureLevel)) {
+    if (hasSkinningOrMorphing(variantFilter, featureLevel)) {
         attributes.set(BONE_INDICES);
         attributes.set(BONE_WEIGHTS);
         if (material.useLegacyMorphing) {
@@ -505,7 +507,7 @@ std::string ShaderGenerator::createSurfaceVertexProgram(ShaderModel const shader
                 UibGenerator::getShadowUib());
     }
 
-    if (hasSkinningOrMorphing(variant, featureLevel)) {
+    if (hasSkinningOrMorphing(variantFilter, featureLevel)) {
         cg.generateUniforms(vs, ShaderStage::VERTEX,
                 DescriptorSetBindingPoints::PER_RENDERABLE,
                 +PerRenderableBindingPoints::BONES_UNIFORMS,
@@ -901,10 +903,10 @@ std::string ShaderGenerator::createPostProcessFragmentProgram(ShaderModel const 
     return fs.c_str();
 }
 
-bool ShaderGenerator::hasSkinningOrMorphing(filament::Variant const variant,
+bool ShaderGenerator::hasSkinningOrMorphing(UserVariantFilterMask const variantFilter,
         MaterialBuilder::FeatureLevel const featureLevel) noexcept {
-    return variant.hasSkinningOrMorphing()
-            // HACK(exv): Ignore skinning/morphing variant when targeting ESSL 1.0. We should
+    return !(variantFilter & UserVariantFilterMask(UserVariantFilterBit::SKINNING))
+            // HACK(exv): Ignore skinning/morphing when targeting ESSL 1.0. We should
             // either properly support skinning on FL0 or build a system in matc which allows
             // the set of included variants to differ per-feature level.
             && featureLevel > MaterialBuilder::FeatureLevel::FEATURE_LEVEL_0;

@@ -969,6 +969,9 @@ bool MaterialBuilder::generateShaders(JobSystem& jobSystem, const std::vector<Va
                 }
             }
 
+            // SKN is a spec constant, determineSurfaceVariants() never emits it.
+            assert_invariant(!isSurfaceDomain || !v.variant.hasSkinningOrMorphing());
+
             if (params.featureLevel == FeatureLevel::FEATURE_LEVEL_0 && isSurfaceDomain) {
                 assert_invariant(params.shaderModel == ShaderModel::MOBILE);
                 assert_invariant(params.targetApi == TargetApi::OPENGL);

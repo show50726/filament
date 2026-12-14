@@ -47,6 +47,7 @@
 #include <backend/DescriptorSetOffsetArray.h>
 #include <backend/DriverEnums.h>
 #include <backend/Handle.h>
+#include <backend/PipelineState.h>
 
 #include <utils/bitset.h>
 #include <utils/Entity.h>
@@ -167,6 +168,14 @@ public:
         draws.push_back({ indexOffset, indexCount, instanceCount });
     }
 
+    void bindPipeline(PipelineState const&) {
+        pipelineBindCount++;
+    }
+
+    void setPushConstant(ShaderStage, uint8_t, PushConstantVariant) {
+        pushConstantCount++;
+    }
+
     void resetSpyRecords() {
         createdBuffers.clear();
         uploads.clear();
@@ -174,6 +183,8 @@ public:
         descriptorTextureUpdates.clear();
         descriptorBinds.clear();
         draws.clear();
+        pipelineBindCount = 0;
+        pushConstantCount = 0;
     }
 
     std::vector<CreatedBuffer> createdBuffers;
@@ -182,6 +193,8 @@ public:
     std::vector<DescriptorTextureUpdate> descriptorTextureUpdates;
     std::vector<DescriptorBind> descriptorBinds;
     std::vector<IndexedDraw> draws;
+    size_t pipelineBindCount = 0;
+    size_t pushConstantCount = 0;
 };
 
 class RenderPassAutoInstancingTest : public ::testing::Test {
@@ -274,7 +287,7 @@ protected:
         return mi;
     }
 
-    Entity addRenderable(MaterialInstance* mi, float xTranslation) {
+    Entity addRenderable(MaterialInstance* mi, float xTranslation, size_t boneCount = 0) {
         Entity const e = EntityManager::get().create();
         mEntities.push_back(e);
 
@@ -289,6 +302,7 @@ protected:
                 .culling(false)
                 .receiveShadows(false)
                 .castShadows(false)
+                .skinning(boneCount)
                 .build(*mEngine, e);
 
         mScene->addEntity(e);
@@ -675,4 +689,60 @@ TEST_F(RenderPassAutoInstancingTest, DepthCommandsDropColorSpecializations) {
     ASSERT_EQ(std::distance(pass.begin(), pass.end()), 1);
     EXPECT_EQ(pass.begin()->info.instanceCount, 2u);
     EXPECT_EQ(pass.begin()->info.dynamicSpecConstKey.key, 0u);
+}
+
+// Skinning selects a specialization of the same variant, in the color and depth passes alike.
+TEST_F(RenderPassAutoInstancingTest, SkinningIsSpecializedPerRenderable) {
+    MaterialInstance* const sharedMi = createMaterialInstance();
+    addRenderable(sharedMi, 1.0f);
+    addRenderable(sharedMi, 2.0f, 4);
+
+    Range<uint32_t> const vr = prepareScene();
+    auto const check = [](RenderPass const& pass) {
+        ASSERT_EQ(std::distance(pass.begin(), pass.end()), 2);
+        // Both renderables are at the same depth, so the skinning bit decides the order.
+        RenderPass::Command const& rigid = pass.begin()[0];
+        RenderPass::Command const& skinned = pass.begin()[1];
+        EXPECT_FALSE(rigid.info.dynamicSpecConstKey.hasSkinningOrMorphing());
+        EXPECT_TRUE(skinned.info.dynamicSpecConstKey.hasSkinningOrMorphing());
+        EXPECT_EQ(rigid.info.materialVariant, skinned.info.materialVariant);
+        EXPECT_EQ(rigid.key & RenderPass::MATERIAL_SKINNING_MASK, 0u);
+        EXPECT_NE(skinned.key & RenderPass::MATERIAL_SKINNING_MASK, 0u);
+    };
+    {
+        SCOPED_TRACE("depth");
+        check(buildDepthPass(vr));
+    }
+    {
+        SCOPED_TRACE("color");
+        check(buildColorPass(vr, 0, {}));
+    }
+}
+
+// A program with the skinning code references the push constant even without the skinning
+// specialization.
+TEST_F(RenderPassAutoInstancingTest, PushConstantIsSetForEveryProgramWithSkinningCode) {
+    for (size_t i = 0; i < 3; ++i) {
+        addRenderable(createMaterialInstance(), float(i));
+    }
+    for (size_t i = 0; i < 2; ++i) {
+        addRenderable(createMaterialInstance(), float(10 + i), 4);
+    }
+
+    Range<uint32_t> const vr = prepareScene();
+    flushAndExecute();
+    mSpyDriver.resetSpyRecords();
+
+    RenderPass pass = buildDepthPass(vr);
+    ASSERT_EQ(std::distance(pass.begin(), pass.end()), 5);
+    pass.finalize(*mFEngine, mDriverApi);
+    RenderPass::Executor const executor = pass.getExecutor();
+    executor.execute(*mFEngine, mDriverApi);
+    flushAndExecute();
+
+    EXPECT_EQ(mSpyDriver.draws.size(), 5u);
+    // One program per skinning state.
+    EXPECT_EQ(mSpyDriver.pipelineBindCount, 2u);
+    // Once for the rigid draws' pipeline, and for each skinned draw.
+    EXPECT_EQ(mSpyDriver.pushConstantCount, 3u);
 }

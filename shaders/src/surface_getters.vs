@@ -37,7 +37,7 @@ int getVertexIndex() {
 }
 #endif
 
-#if defined(VARIANT_HAS_SKINNING_OR_MORPHING)
+#if defined(MATERIAL_HAS_SKINNING_OR_MORPHING)
 #define MAX_SKINNING_BUFFER_WIDTH 2048u
 vec3 mulBoneNormal(vec3 n, uint j) {
 
@@ -250,7 +250,8 @@ void morphNormal(inout vec3 n) {
 vec4 getPosition() {
     vec4 pos = mesh_position;
 
-#if defined(VARIANT_HAS_SKINNING_OR_MORPHING)
+#if defined(MATERIAL_HAS_SKINNING_OR_MORPHING)
+    if (RUNTIME_CONFIG_HAS_SKINNING_OR_MORPHING) {
         if ((object_uniforms_flagsChannels & FILAMENT_OBJECT_MORPHING_POSITION_BIT) != 0) {
     #if defined(LEGACY_MORPHING)
             pos += morphingUniforms.weights[0] * mesh_custom0;
@@ -262,10 +263,10 @@ vec4 getPosition() {
     #endif
         }
 
-    if ((object_uniforms_flagsChannels & FILAMENT_OBJECT_SKINNING_ENABLED_BIT) != 0) {
-        skinPosition(pos.xyz, mesh_bone_indices, mesh_bone_weights);
+        if ((object_uniforms_flagsChannels & FILAMENT_OBJECT_SKINNING_ENABLED_BIT) != 0) {
+            skinPosition(pos.xyz, mesh_bone_indices, mesh_bone_weights);
+        }
     }
-
 #endif
 
     return pos;

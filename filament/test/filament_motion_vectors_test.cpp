@@ -248,6 +248,7 @@ protected:
     std::vector<Scene*> mScenes;
     std::vector<Entity> mEntities;
     std::vector<InstanceBuffer*> mInstanceBuffers;
+    std::vector<VertexBuffer*> mVertexBuffers;
     std::vector<Material*> mMaterials;
     std::vector<MaterialInstance*> mMaterialInstances;
 
@@ -318,6 +319,9 @@ protected:
             mEngine->destroy(scene);
         }
         mEngine->destroy(mSkybox);
+        for (VertexBuffer const* vb : mVertexBuffers) {
+            mEngine->destroy(vb);
+        }
         mEngine->destroy(mVertexBuffer);
         mEngine->destroy(mIndexBuffer);
         mEngine->destroyCameraComponent(mCameraEntity);
@@ -1298,26 +1302,27 @@ TEST_F(MotionVectorsTest, CompileSharedMotionVectorsPrograms) {
     ASSERT_NE(defaultMaterial, nullptr);
     LocalProgramCache::Programs const programs = defaultMaterial->getPrograms().getPrograms();
     ProgramSlotMap const& slotMap = defaultMaterial->getDefinition().getProgramSlotMap();
-    auto const isPrepared = [&programs, &slotMap](Variant const variant) {
-        return bool(programs[slotMap.map(variant, DynamicSpecConstKey{})]);
+    Variant const mot{ Variant::SPECIAL_MOT_VARIANT };
+    auto const isPrepared = [&programs, &slotMap, mot](DynamicSpecConstKey const specKey) {
+        return bool(programs[slotMap.map(mot, specKey)]);
     };
-    Variant const variants[] = {
-            Variant{ Variant::SPECIAL_MOT_VARIANT },
-            Variant{ Variant::SPECIAL_MOT_VARIANT | Variant::SKN } };
-    for (Variant const variant : variants) {
-        SCOPED_TRACE(testing::Message() << "variant " << int(variant.key));
-        EXPECT_TRUE(fmaterial->isSharedVariant(variant));
-        EXPECT_FALSE(fmaterial->getDefinition().isValidProgram(variant, DynamicSpecConstKey{},
+    DynamicSpecConstKey skinning;
+    skinning.setSkinningOrMorphing(true);
+    DynamicSpecConstKey const specKeys[] = { DynamicSpecConstKey{}, skinning };
+    EXPECT_TRUE(fmaterial->isSharedVariant(mot));
+    for (DynamicSpecConstKey const specKey : specKeys) {
+        SCOPED_TRACE(testing::Message() << "specKey " << int(specKey.key));
+        EXPECT_FALSE(fmaterial->getDefinition().isValidProgram(mot, specKey,
                 engine.getShaderModel(), engine.isStereoSupported()));
         // the default material doesn't compile them at init
-        EXPECT_FALSE(isPrepared(variant));
+        EXPECT_FALSE(isPrepared(specKey));
     }
 
     mEngine->compile(backend::CompilerPriorityQueue::HIGH, material, mView->view,
             /* shadowReceiver= */ tribool(false), /* skinning= */ tribool{});
-    for (Variant const variant : variants) {
-        SCOPED_TRACE(testing::Message() << "variant " << int(variant.key));
-        EXPECT_TRUE(isPrepared(variant));
+    for (DynamicSpecConstKey const specKey : specKeys) {
+        SCOPED_TRACE(testing::Message() << "specKey " << int(specKey.key));
+        EXPECT_TRUE(isPrepared(specKey));
     }
 }
 
@@ -1721,6 +1726,68 @@ TEST_F(MotionVectorsTest, AutomaticInstancing) {
     expectQuadMotion(tv, prev[0], getWorld(quads[0]), kQuadPoints);
     expectNoMotion(tv, getWorld(quads[1]), kQuadPoints);
     expectQuadMotion(tv, prev[2], getWorld(quads[2]), kQuadPoints);
+}
+
+// A skinned quad is drawn where its bone puts it, in the color and the motion vectors passes.
+TEST_F(MotionVectorsTest, SkinnedRenderable) {
+    static constexpr uint16_t kBoneIndices[4][4] = {};
+    static constexpr float kBoneWeights[4][4] = {
+            { 1.0f, 0.0f, 0.0f, 0.0f }, { 1.0f, 0.0f, 0.0f, 0.0f },
+            { 1.0f, 0.0f, 0.0f, 0.0f }, { 1.0f, 0.0f, 0.0f, 0.0f } };
+
+    TestView& tv = *mView;
+    VertexBuffer* const vb = mVertexBuffers.emplace_back(VertexBuffer::Builder()
+            .vertexCount(4)
+            .bufferCount(3)
+            .attribute(VertexAttribute::POSITION, 0, VertexBuffer::AttributeType::FLOAT3)
+            .attribute(VertexAttribute::BONE_INDICES, 1, VertexBuffer::AttributeType::USHORT4)
+            .attribute(VertexAttribute::BONE_WEIGHTS, 2, VertexBuffer::AttributeType::FLOAT4)
+            .build(*mEngine));
+    vb->setBufferAt(*mEngine, 0,
+            VertexBuffer::BufferDescriptor(kQuadVertices, sizeof(kQuadVertices)));
+    vb->setBufferAt(*mEngine, 1,
+            VertexBuffer::BufferDescriptor(kBoneIndices, sizeof(kBoneIndices)));
+    vb->setBufferAt(*mEngine, 2,
+            VertexBuffer::BufferDescriptor(kBoneWeights, sizeof(kBoneWeights)));
+
+    // The bone moves the quad two quad widths to the right, in model space.
+    mat4f const bone = translation(2.0f, 0.0f);
+    Entity const quad = createTransform(translation(-0.8f, 0.0f) * scaling(0.6f));
+    RenderableManager::Builder(1)
+            .boundingBox({ { 0.0f, 0.0f, 0.0f }, { 0.5f, 0.5f, 0.1f } })
+            .geometry(0, RenderableManager::PrimitiveType::TRIANGLES, vb, mIndexBuffer, 0, 6)
+            .culling(false)
+            .castShadows(false)
+            .receiveShadows(false)
+            .skinning(1, &bone)
+            .build(*mEngine, quad);
+    mScene->addEntity(quad);
+    ASSERT_TRUE(render({ &tv }));
+
+    std::vector<uint8_t> image;
+    auto const colorAt = [&image](int2 const p) {
+        size_t const i = 4 * (size_t(kSize - 1 - p.y) * kSize + size_t(p.x));
+        return int3{ image[i], image[i + 1], image[i + 2] };
+    };
+    mat4 const prev = getWorld(quad);
+    setTransform(quad, translation(-0.7f, 0.1f) * scaling(0.6f));
+    ASSERT_TRUE(render({ &tv }, &image));
+    EXPECT_TRUE(tv.hadPass);
+    mat4 const world = getWorld(quad);
+    mat4 const skinnedWorld = world * mat4{ bone };
+    expectQuadMotion(tv, prev * mat4{ bone }, skinnedWorld, kQuadPoints);
+    expectNoMotion(tv, world, kQuadPoints);
+
+    int3 const sky = colorAt(getSkyPixels(tv)[0]);
+    auto const isSky = [&](int2 const pixel) {
+        // the tolerance covers dithering
+        return max(abs(colorAt(pixel) - sky)) <= 4;
+    };
+    for (double2 const local : kQuadPoints) {
+        SCOPED_TRACE(testing::Message() << "local point (" << local.x << ", " << local.y << ")");
+        EXPECT_FALSE(isSky(pixelOf(tv, skinnedWorld, local)));
+        EXPECT_TRUE(isSky(pixelOf(tv, world, local)));
+    }
 }
 
 // ------------------------------------------------------------------------------------------------
