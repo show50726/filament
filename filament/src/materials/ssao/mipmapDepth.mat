@@ -1,6 +1,7 @@
 material {
     name : mipmapDepth,
     parameters : [
+        { type : bool, name : hiZ },
         {
             type : sampler2d,
             name : depth,
@@ -28,6 +29,33 @@ fragment {
     // See Scalable Ambient Obscurance by McGuire and al.
     void postProcess(inout PostProcessInputs postProcess) {
         ivec2 icoord = ivec2(gl_FragCoord.xy);
+        if (materialParams.hiZ) {
+            // Reversed Z: keep the nearest (largest) depth and fold odd trailing
+            // rows/columns into the last cell so the hierarchy stays conservative.
+            highp ivec2 p = 2 * icoord;
+            highp ivec2 size = textureSize(materialParams_depth, 0);
+            highp ivec2 p1 = min(p + 1, size - 1);
+            highp float d0 = texelFetch(materialParams_depth, p, 0).r;
+            highp float d1 = texelFetch(materialParams_depth, ivec2(p1.x, p.y), 0).r;
+            highp float d2 = texelFetch(materialParams_depth, ivec2(p.x, p1.y), 0).r;
+            highp float d3 = texelFetch(materialParams_depth, p1, 0).r;
+            highp float nearest = max(max(d0, d1), max(d2, d3));
+            bool extraX = (p.x + 3 == size.x);
+            bool extraY = (p.y + 3 == size.y);
+            if (extraX) {
+                nearest = max(nearest, texelFetch(materialParams_depth, ivec2(p.x + 2, p.y), 0).r);
+                nearest = max(nearest, texelFetch(materialParams_depth, ivec2(p.x + 2, p1.y), 0).r);
+            }
+            if (extraY) {
+                nearest = max(nearest, texelFetch(materialParams_depth, ivec2(p.x, p.y + 2), 0).r);
+                nearest = max(nearest, texelFetch(materialParams_depth, ivec2(p1.x, p.y + 2), 0).r);
+                if (extraX) {
+                    nearest = max(nearest, texelFetch(materialParams_depth, p + 2, 0).r);
+                }
+            }
+            postProcess.depth = nearest;
+            return;
+        }
         postProcess.depth = texelFetch(materialParams_depth,
                 2 * icoord + ivec2(icoord.y & 1, icoord.x & 1), 0).r;
     }

@@ -1035,11 +1035,6 @@ void FRenderer::renderJob(DriverApi& driver, LinearAllocatorArena& arena, FView&
 
     auto& blackboard = fg.getBlackboard();
 
-    PostProcessManager::ScreenSpaceRefConfig const ssrConfig = PostProcessManager::prepareMipmapSSR(
-            fg, svp.width, svp.height,
-            ssReflectionsOptions.enabled ? TextureFormat::RGBA16F : TextureFormat::R11F_G11F_B10F,
-            view.getCameraUser().getFieldOfView(Camera::Fov::VERTICAL), scale);
-
     /*
      * Update the PER_VIEW UBO used for the color, ssr and postfx passes. This UBO is never
      * updated again during the frame.
@@ -1047,9 +1042,44 @@ void FRenderer::renderJob(DriverApi& driver, LinearAllocatorArena& arena, FView&
 
     auto [bias, derivativeScale] = prepareUpscaler(scale, taaOptions, dsrOptions);
     view.prepare(engine, driver, arena, svp, taaCameraInfo, getShaderUserTime(), needsAlphaChannel);
+
+    // Must run after view.prepare() so visible renderables and scene flags (contact shadows,
+    // screen-space refraction) reflect the current frame's scene.
+    // Render depth once at the highest requested scale, then downsample for each consumer.
+    // Keep structureScale at aoOptions.resolution for linear SSR so the default
+    // (hiZ = false, resolution = 1.0) preserves historical behavior.
+    bool const traceSsr = ssReflectionsOptions.enabled &&
+            view.getFrameHistory().getPrevious().ssr.color.handle;
+    bool const needStructure = aoOptions.enabled || view.hasContactShadows() || view.hasPicking() ||
+            (view.hasFog() && engine.features.material.enable_fog_as_postprocess);
+    bool const hiZ = traceSsr && ssReflectionsOptions.hiZ;
+    float const structureScale = hiZ ? std::max(ssReflectionsOptions.resolution,
+            needStructure ? aoOptions.resolution : 0.0f) : aoOptions.resolution;
+    bool const aoAtBase = aoOptions.enabled && aoOptions.resolution == structureScale;
+    bool const ssrResampled = hiZ && ssReflectionsOptions.resolution != structureScale;
+    uint8_t ssrHiZLevels = 1;
+    uint2 const ssrTraceSize = PostProcessManager::getStructureDimensions(
+            svp.width, svp.height, ssReflectionsOptions.resolution);
+    if (hiZ) {
+        ssrHiZLevels = PostProcessManager::getSsrHiZLevelCount(ssrTraceSize.x, ssrTraceSize.y);
+    }
+
+    // When tracing reflections below full resolution and no visible object needs screen-space
+    // refraction (layer 0), keep the shared SSR 2D array at reflection resolution so we skip
+    // upscaling to full-res RGBA16F and running the 21-tap Gaussian mipmap at full resolution.
+    bool const lowResSsrMipmap = traceSsr && ssReflectionsOptions.resolution < 1.0f &&
+            (!isScreenSpaceRefractionEnabled || !view.hasVisibleScreenSpaceRefraction());
+    uint2 const ssrMipSize = lowResSsrMipmap ? ssrTraceSize : uint2{ svp.width, svp.height };
+
+    PostProcessManager::ScreenSpaceRefConfig const ssrConfig = PostProcessManager::prepareMipmapSSR(
+            fg, ssrMipSize.x, ssrMipSize.y,
+            ssReflectionsOptions.enabled ? TextureFormat::RGBA16F : TextureFormat::R11F_G11F_B10F,
+            view.getCameraUser().getFieldOfView(Camera::Fov::VERTICAL), scale);
+
     view.prepareLodBias(bias, derivativeScale);
     view.prepareSSAO(aoOptions);
-    view.prepareSSR(engine, cameraInfo, ssrConfig.lodOffset, ssReflectionsOptions);
+    view.prepareSSR(engine, cameraInfo, ssrConfig.lodOffset, ssReflectionsOptions,
+            hiZ && (ssrResampled || taaOptions.enabled), ssrHiZLevels - 1);
     view.prepareShadowMapping();
     // There might be a bug here with svp's origin; normally the origin could offset when the
     // target is the swapchain (width/height are the same though). This would mean that we'd have
@@ -1072,10 +1102,10 @@ void FRenderer::renderJob(DriverApi& driver, LinearAllocatorArena& arena, FView&
         ds.prepareCamera(engine, cameraInfo);
         ds.prepareTime(engine, getShaderUserTime());
         ds.prepareViewport(svp, {
-            int32_t(float(xvp.left) * aoOptions.resolution),
-            int32_t(float(xvp.bottom) * aoOptions.resolution),
-            uint32_t(float(xvp.width) * aoOptions.resolution),
-            uint32_t(float(xvp.height) * aoOptions.resolution) });
+            int32_t(float(xvp.left) * structureScale),
+            int32_t(float(xvp.bottom) * structureScale),
+            uint32_t(float(xvp.width) * structureScale),
+            uint32_t(float(xvp.height) * structureScale) });
         ds.prepareLodBias(bias, derivativeScale);
         ds.prepareMaterialGlobals(view.getMaterialGlobals());
     }
@@ -1259,11 +1289,12 @@ void FRenderer::renderJob(DriverApi& driver, LinearAllocatorArena& arena, FView&
     // This is normally used by SSAO and contact-shadows.
     // Also, picking is handled here if transparent picking is disabled.
 
-    // TODO: the scaling should depends on all passes that need the structure pass
     const auto [structure, picking_] = ppm.structure(fg,
             passBuilder, renderFlags, svp.width, svp.height, {
-            .scale = aoOptions.resolution,
-            .picking = view.hasPicking() && !view.isTransparentPickingEnabled()
+            .scale = structureScale,
+            .picking = view.hasPicking() && !view.isTransparentPickingEnabled(),
+            .hiZ = hiZ && !aoAtBase && !ssrResampled,
+            .generateMipmaps = aoAtBase || (hiZ && !ssrResampled)
     });
     auto picking = picking_;
 
@@ -1274,7 +1305,7 @@ void FRenderer::renderJob(DriverApi& driver, LinearAllocatorArena& arena, FView&
     if (view.hasPicking()) {
         if (view.isTransparentPickingEnabled()) {
             picking = ppm.transparentPicking(fg,
-                    passBuilder, renderFlags, svp.width, svp.height, aoOptions.resolution);
+                    passBuilder, renderFlags, svp.width, svp.height, structureScale);
         }
 
         struct PickingResolvePassData {
@@ -1296,7 +1327,7 @@ void FRenderer::renderJob(DriverApi& driver, LinearAllocatorArena& arena, FView&
                 },
                 [=, &view](FrameGraphResources const& resources, auto&, DriverApi& driver) mutable {
                     auto [target, params] = resources.getRenderPassInfo();
-                    view.executePickingQueries(driver, target, scale * aoOptions.resolution);
+                    view.executePickingQueries(driver, target, scale * structureScale);
                 });
     }
 
@@ -1305,17 +1336,37 @@ void FRenderer::renderJob(DriverApi& driver, LinearAllocatorArena& arena, FView&
 
     if (aoOptions.enabled) {
         // we could rely on FrameGraph culling, but this creates unnecessary CPU work
-        auto ssao = ppm.screenSpaceAmbientOcclusion(fg, svp, cameraInfo, structure, aoOptions);
+        auto const aoDepth = aoAtBase ? structure :
+                ppm.resampleStructure(fg, structure, svp.width, svp.height,
+                        aoOptions.resolution, true, false);
+        auto ssao = ppm.screenSpaceAmbientOcclusion(fg, svp, cameraInfo, aoDepth, aoOptions);
         blackboard["ssao"] = ssao;
     }
 
     // --------------------------------------------------------------------------------------------
     // screen-space reflections pass
 
-    if (ssReflectionsOptions.enabled) {
+    if (traceSsr) {
+        auto ssrDepth = structure;
+        if (hiZ) {
+            if (ssrResampled) {
+                ssrDepth = ppm.resampleStructure(fg, structure, svp.width, svp.height,
+                        ssReflectionsOptions.resolution, true, true);
+            } else if (aoAtBase) {
+                // AO needs its rotated-grid mip chain. Only share the base depth in this case.
+                ssrDepth = ppm.blitDepth(fg, structure, ssrHiZLevels);
+                ppm.generateDepthMips(fg, ssrDepth, true);
+            }
+        }
+        FrameGraphTexture::Descriptor ssrTargetDesc{ .width = svp.width, .height = svp.height };
+        if (hiZ) {
+            ssrTargetDesc = fg.getDescriptor(ssrDepth);
+        } else if (ssReflectionsOptions.resolution != 1.0f) {
+            ssrTargetDesc.width = ssrTraceSize.x;
+            ssrTargetDesc.height = ssrTraceSize.y;
+        }
         auto reflections = ppm.ssr(fg, passBuilder,
-                view.getFrameHistory(), view.getFrameUniforms(), structure,
-                { .width = svp.width, .height = svp.height });
+                view.getFrameHistory(), view.getFrameUniforms(), ssrDepth, ssrTargetDesc);
 
         if (UTILS_LIKELY(reflections)) {
             // generate the mipchain
@@ -1506,6 +1557,7 @@ void FRenderer::renderJob(DriverApi& driver, LinearAllocatorArena& arena, FView&
             colorBufferDesc, config, colorGradingConfigForColor, pass.getExecutor());
 
     if (UTILS_UNLIKELY(hasScreenSpaceRefraction)) {
+        assert_invariant(!lowResSsrMipmap);
         // This cancels the colorPass() call above if refraction is active.
         // The color pass + refraction + color-grading as subpass if needed
         colorPassOutput = RendererUtils::refractionPass(fg, mEngine, view, {

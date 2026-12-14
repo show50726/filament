@@ -246,6 +246,11 @@ BufferInterfaceBlock const& UibGenerator::getPerViewUib() noexcept  {
             // ------------------------------------------------------------------------------------
             { "prevClipFromWorldMatrix",  0, Type::MAT4, Precision::HIGH },
 
+            { "ssrFlags",                 0, Type::INT                     },
+            { "ssrHiZMaxLevel",           0, Type::INT                     },
+            { "ssrHiZMaxSteps",           0, Type::INT                     },
+            { "ssrReserved0",             0, Type::INT                     },
+
             // bring PerViewUib to 2 KiB
             { "reserved", sizeof(PerViewUib::reserved)/16, Type::FLOAT4 }
             })

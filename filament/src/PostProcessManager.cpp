@@ -318,6 +318,7 @@ static const PostProcessManager::StaticMaterialInfo sMaterialListFeatureLevel0[]
 
 static const PostProcessManager::StaticMaterialInfo sMaterialList[] = {
         { "blitArray",                  MATERIAL(MATERIALS, BLITARRAY) },
+        { "resampleDepth",              MATERIAL(MATERIALS, RESAMPLEDEPTH) },
         { "blitDepth",                  MATERIAL(MATERIALS, BLITDEPTH) },
 #ifdef FILAMENT_ENABLE_MULTIVIEW
         { "blitMultiview",              MATERIAL(MATERIALS, BLITMULTIVIEW) },
@@ -603,6 +604,20 @@ void PostProcessManager::commitAndRenderFullScreenQuad(DriverApi& driver,
 
 // ------------------------------------------------------------------------------------------------
 
+uint2 PostProcessManager::getStructureDimensions(uint32_t const width, uint32_t const height,
+        float const scale) noexcept {
+    return {
+        std::max(32u, uint32_t(std::ceil(float(width) * scale))),
+        std::max(32u, uint32_t(std::ceil(float(height) * scale)))
+    };
+}
+
+uint8_t PostProcessManager::getSsrHiZLevelCount(uint32_t const width, uint32_t const height,
+        uint8_t const maxLevels) noexcept {
+    return std::max<uint8_t>(1,
+            std::min(maxLevels, FTexture::maxLevelCount(width, height)));
+}
+
 PostProcessManager::StructurePassOutput PostProcessManager::structure(FrameGraph& fg,
         RenderPassBuilder const& passBuilder, uint8_t const structureRenderFlags,
         uint32_t width, uint32_t height,
@@ -613,18 +628,22 @@ PostProcessManager::StructurePassOutput PostProcessManager::structure(FrameGraph
     // structure pass -- automatically culled if not used, currently used by:
     //    - ssao
     //    - contact shadows
-    // It consists of a mipmapped depth pass, tuned for SSAO
+    //    - screen-space reflections
+    // It consists of a mipmapped depth pass, tuned for SSAO or Hi-Z SSR
     struct StructurePassData {
         FrameGraphId<FrameGraphTexture> depth;
         FrameGraphId<FrameGraphTexture> picking;
     };
 
     // sanitize a bit the user provided scaling factor
-    width  = std::max(32u, uint32_t(std::ceil(float(width) * scale)));
-    height = std::max(32u, uint32_t(std::ceil(float(height) * scale)));
+    uint2 const dims = getStructureDimensions(width, height, scale);
+    width = dims.x;
+    height = dims.y;
 
-    // We limit the lowest lod size to 32 pixels (which is where the -5 comes from)
-    const size_t levelCount = std::min(8, FTexture::maxLevelCount(width, height) - 5);
+    // We limit the lowest lod size to 32 pixels for SSAO (which is where the -5 comes from)
+    const size_t levelCount = config.generateMipmaps ?
+            (config.hiZ ? getSsrHiZLevelCount(width, height) :
+                    std::min(8, FTexture::maxLevelCount(width, height) - 5)) : 1;
     assert_invariant(levelCount >= 1);
 
     // generate depth pass at the requested resolution
@@ -678,15 +697,21 @@ PostProcessManager::StructurePassOutput PostProcessManager::structure(FrameGraph
 
     auto const depth = structurePass->depth;
 
-    /*
-     * create depth mipmap chain
-    */
+    if (levelCount > 1) {
+        generateDepthMips(fg, depth, config.hiZ);
+    }
+    return { depth, structurePass->picking };
+}
+
+void PostProcessManager::generateDepthMips(FrameGraph& fg,
+        FrameGraphId<FrameGraphTexture> const depth, bool const hiZ) noexcept {
+    size_t const levelCount = fg.getDescriptor(depth).levels;
 
     struct StructureMipmapData {
         FrameGraphId<FrameGraphTexture> depth;
     };
 
-    fg.addPass<StructureMipmapData>("StructureMipmap",
+    fg.addPass<StructureMipmapData>(hiZ ? "SSR Hi-Z" : "StructureMipmap",
             [&](FrameGraph::Builder& builder, auto& data) {
                 if (levelCount > 1) {
                     builder.reserveRenderTargets(levelCount - 1);
@@ -710,6 +735,7 @@ PostProcessManager::StructurePassOutput PostProcessManager::structure(FrameGraph
                 auto& material = getPostProcessMaterial("mipmapDepth");
                 FMaterial const* const ma = material.getMaterial(mEngine);
                 FMaterialInstance* const mi = getMaterialInstance(driver, ma);
+                mi->setParameter("hiZ", hiZ);
                 // Only the depth texture is changing in the material instance (no UBO updates),
                 // we do not move getMaterialInstance() inside the loop.
 
@@ -729,8 +755,69 @@ PostProcessManager::StructurePassOutput PostProcessManager::structure(FrameGraph
                 }
                 unbindAllDescriptorSets(driver);
             });
+}
 
-    return { depth, structurePass->picking };
+FrameGraphId<FrameGraphTexture> PostProcessManager::resampleStructure(FrameGraph& fg,
+        FrameGraphId<FrameGraphTexture> const input, uint32_t width, uint32_t height,
+        float const scale, bool const generateMipmaps, bool const conservativeDepth) noexcept {
+    auto const& inputDesc = fg.getDescriptor(input);
+    uint2 const dims = getStructureDimensions(width, height, scale);
+    width = dims.x;
+    height = dims.y;
+    bool const needConservativeResample = conservativeDepth &&
+            (width < inputDesc.width || height < inputDesc.height);
+    size_t const levelCount = generateMipmaps ?
+            (conservativeDepth ? getSsrHiZLevelCount(width, height) :
+                    std::min(8, FTexture::maxLevelCount(width, height) - 5)) : 1;
+    assert_invariant(levelCount >= 1);
+
+    struct ResampleStructurePassData {
+        FrameGraphId<FrameGraphTexture> input;
+        FrameGraphId<FrameGraphTexture> output;
+    };
+
+    auto const& basePass = fg.addPass<ResampleStructurePassData>(
+            conservativeDepth ? "SSR Structure Resample" : "SSAO Structure Resample",
+            [&](FrameGraph::Builder& builder, auto& data) {
+                auto source = builder.createSubresource(input, "Structure base", { .level = 0 });
+                data.input = builder.sample(source);
+
+                auto outputDesc = inputDesc;
+                outputDesc.width = width;
+                outputDesc.height = height;
+                outputDesc.levels = levelCount;
+                utils::StaticString const outputName = conservativeDepth ?
+                        utils::StaticString{ "SSR Structure Buffer" } :
+                        utils::StaticString{ "SSAO Structure Buffer" };
+                data.output = builder.createTexture(outputName, outputDesc);
+                data.output = builder.write(
+                        data.output, FrameGraphTexture::Usage::DEPTH_ATTACHMENT);
+                builder.declareRenderPass("Structure resample target", {
+                        .attachments = { .depth = data.output }
+                });
+            },
+            [=, this](FrameGraphResources const& resources, auto const& data, DriverApi& driver) {
+                getStructureDescriptorSet().bind(driver);
+                bindPerRenderableDescriptorSet(driver);
+
+                auto const depth = resources.getTexture(data.input);
+                auto const out = resources.getRenderPassInfo();
+                PostProcessMaterial const& material = getPostProcessMaterial("resampleDepth");
+                FMaterialInstance* const mi = getMaterialInstance(mEngine, driver, material);
+                mi->setParameter("depth", depth, SamplerParams{
+                        .filterMag = SamplerMagFilter::NEAREST,
+                        .filterMin = SamplerMinFilter::NEAREST });
+                mi->setParameter("targetSize", float2{ float(width), float(height) });
+                mi->setParameter("conservative", needConservativeResample);
+                commitAndRenderFullScreenQuad(driver, out, mi);
+                unbindAllDescriptorSets(driver);
+            });
+
+    auto const result = basePass->output;
+    if (levelCount > 1) {
+        generateDepthMips(fg, result, conservativeDepth);
+    }
+    return result;
 }
 
 FrameGraphId<FrameGraphTexture> PostProcessManager::transparentPicking(FrameGraph& fg,
@@ -4025,7 +4112,7 @@ FrameGraphId<FrameGraphTexture> PostProcessManager::blitMultiview(FrameGraph& fg
 #endif
 
 FrameGraphId<FrameGraphTexture> PostProcessManager::blitDepth(FrameGraph& fg,
-        FrameGraphId<FrameGraphTexture> const input) noexcept {
+        FrameGraphId<FrameGraphTexture> const input, uint8_t const levels) noexcept {
     auto const& inputDesc = fg.getDescriptor(input);
     filament::Viewport const vp = {0, 0, inputDesc.width, inputDesc.height};
     bool const hardwareBlitSupported = mDepthStencilBlitSupported;
@@ -4042,7 +4129,7 @@ FrameGraphId<FrameGraphTexture> PostProcessManager::blitDepth(FrameGraph& fg,
                     data.input = builder.read(input, FrameGraphTexture::Usage::BLIT_SRC);
 
                     auto desc = builder.getDescriptor(data.input);
-                    desc.levels = 1;// only copy the base level
+                    desc.levels = levels; // only the base level is copied
 
                     // create a new buffer for the copy
                     data.output = builder.createTexture("depth blit output", desc);
@@ -4073,7 +4160,8 @@ FrameGraphId<FrameGraphTexture> PostProcessManager::blitDepth(FrameGraph& fg,
             [&](FrameGraph::Builder& builder, auto& data) {
                 data.input = builder.sample(input);
                 // Note that this is a same size/format blit.
-                auto const& outputDesc = inputDesc;
+                auto outputDesc = inputDesc;
+                outputDesc.levels = levels;
                 data.output = builder.createTexture("depth blit output", outputDesc);
                 data.output =
                         builder.write(data.output, FrameGraphTexture::Usage::DEPTH_ATTACHMENT);

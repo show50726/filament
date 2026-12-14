@@ -33,6 +33,8 @@
 #include "details/Engine.h"
 #include "details/IndirectLight.h"
 #include "details/InstanceBuffer.h"
+#include "details/Material.h"
+#include "details/MaterialInstance.h"
 #include "details/MorphTargetBuffer.h"
 #include "details/Renderer.h"
 #include "details/RenderTarget.h"
@@ -1257,12 +1259,13 @@ void FView::prepareSSR(Handle<HwTexture> ssr) const noexcept {
 }
 
 void FView::prepareSSR(FEngine& engine, CameraInfo const& cameraInfo,
-        float const refractionLodOffset,
-        ScreenSpaceReflectionsOptions const& options) const noexcept {
+        float const refractionLodOffset, ScreenSpaceReflectionsOptions const& options,
+        bool const snapOrigin, uint8_t const maxHiZLevel) const noexcept {
 
     auto const& ssr = getFrameHistory().getPrevious().ssr;
 
     bool const disableSSR = !ssr.color.handle;
+    bool const active = options.enabled && !disableSSR;
     mat4 const& historyProjection = ssr.projection;
     mat4f const& uvFromClipMatrix = engine.getUvFromClipMatrix();
     mat4f const projection = cameraInfo.projection;
@@ -1273,14 +1276,28 @@ void FView::prepareSSR(FEngine& engine, CameraInfo const& cameraInfo,
     mat4f const reprojection = uvFromClipMatrix *
             mat4f{ historyProjection * inverse(userViewMatrix) };
 
+    uint32_t ssrFlags = 0u;
+    if (snapOrigin) {
+        ssrFlags |= 1u;
+    }
+    if (active && options.hiZ) {
+        ssrFlags |= 2u;
+    }
+
     auto& s = mUniforms.edit();
     s.ssrReprojection = reprojection;
     s.ssrUvFromViewMatrix = uvFromViewMatrix;
     s.ssrThickness = options.thickness;
     s.ssrBias = options.bias;
     s.ssrStride = options.stride;
+    s.ssrFlags = ssrFlags;
+    s.ssrHiZMaxLevel = maxHiZLevel;
+    // Rays behind an occluder advance one texel at a time and need a large budget to get past it.
+    // Below full resolution there are at least 4x fewer rays, so each one can walk further.
+    s.ssrHiZMaxSteps = options.resolution < 1.0f ? 256 : 128;
+    s.ssrReserved0 = 0;
     s.refractionLodOffset = refractionLodOffset;
-    s.ssrDistance = (options.enabled && !disableSSR) ? options.maxDistance : 0.0f;
+    s.ssrDistance = active ? options.maxDistance : 0.0f;
 }
 
 
@@ -1657,6 +1674,8 @@ void FView::setScreenSpaceReflectionsOptions(ScreenSpaceReflectionsOptions optio
     options.bias = std::max(0.0f, options.bias);
     options.maxDistance = std::max(0.0f, options.maxDistance);
     options.stride = std::max(1.0f, options.stride);
+    options.resolution = options.resolution < 0.375f ? 0.25f :
+            options.resolution < 0.75f ? 0.5f : 1.0f;
     mScreenSpaceReflectionsOptions = options;
 }
 
@@ -1920,6 +1939,22 @@ float4 FView::getMaterialGlobal(uint32_t const index) const {
     FILAMENT_CHECK_PRECONDITION(index < 4)
             << "material global variable index (" << +index << ") out of range";
     return mMaterialGlobals[index];
+}
+
+bool FView::hasVisibleScreenSpaceRefraction() const noexcept {
+    if (!mSceneCache || mVisibleRenderables.empty()) {
+        return false;
+    }
+    auto const* const primitives = mSceneCache->renderableData.data<FScene::PRIMITIVES>();
+    for (uint32_t const i : mVisibleRenderables) {
+        for (auto const& primitive : primitives[i]) {
+            FMaterialInstance const* const mi = primitive.getMaterialInstance();
+            if (mi && mi->getMaterial()->getRefractionMode() == RefractionMode::SCREEN_SPACE) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 bool FView::hasContactShadows() const noexcept {

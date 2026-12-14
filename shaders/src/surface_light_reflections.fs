@@ -4,6 +4,9 @@
 
 #if defined(MATERIAL_HAS_REFLECTIONS)
 
+const int SSR_FLAG_SNAP_ORIGIN = 1;
+const int SSR_FLAG_HIZ = 2;
+
 // Copied from depthUtils.fs
 highp float linearizeDepth(highp float depth) {
     // Our far plane is at infinity, which causes a division by zero below, which in turn
@@ -16,56 +19,41 @@ highp float linearizeDepth(highp float depth) {
     return (depth * p[2].z + p[3].z) / max(depth * p[2].w + p[3].w, preventDiv0);
 }
 
-// Code adapted from McGuire and Mara, Efficient GPU Screen-Space Ray Tracing, Journal of Computer
-// Graphics Techniques, 2014
-//
-// Copyright (c) 2014, Morgan McGuire and Michael Mara
-// All rights reserved.
-//
-// This software is open source under the "BSD 2-clause license":
-//
-//    Redistribution and use in source and binary forms, with or without modification, are permitted
-//    provided that the following conditions are met:
-//
-//    1. Redistributions of source code must retain the above copyright notice, this list of
-//    conditions and the following disclaimer.
-//
-//    2. Redistributions in binary form must reproduce the above copyright notice, this list of
-//    conditions and the following disclaimer in the documentation and/or other materials provided
-//    with the distribution.
-//
-//    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR
-//    IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY
-//    AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR
-//    CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-//    CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
-//    SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
-//    THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
-//    OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-//    POSSIBILITY OF SUCH DAMAGE.
+// Defined in surface_light_reflections_linear.fs
+bool traceLinear(const highp sampler2D vsZBuffer, highp vec2 P0, highp vec2 P1,
+        highp vec3 Q0, highp vec3 Q1, highp float k0, highp float k1,
+        const highp float vsOriginZ, const float vsZThickness, const float stride,
+        const float jitterFraction, const highp float maxSteps, out highp vec3 vsHitPoint);
 
-void swap(inout highp float a, inout highp float b) {
-     highp float temp = a;
-     a = b;
-     b = temp;
-}
+// Defined in surface_light_reflections_hiz.fs
+bool traceHiZ(const highp sampler2D depthBuffer, highp vec3 start, highp vec3 delta,
+        highp vec3 q0, highp vec3 q1, highp float k0, highp float k1,
+        float thickness, int maxLevel, int maxSteps,
+        out highp vec3 hit, out float hitConfidence);
 
-highp float distanceSquared(highp vec2 a, highp vec2 b) {
-    a -= b;
-    return dot(a, a);
-}
-
-// Note: McGuire and Mara use the "cs" prefix to stand for "camera space", equivalent to Filament's
-// "view space". "cs" has been replaced with "vs" to avoid confusion.
+// Clips the ray to the near plane, projects it, and traces it with one of the tracers above.
+// The setup is adapted from McGuire and Mara, see surface_light_reflections_linear.fs for the
+// license.
 bool traceScreenSpaceRay(const highp vec3 vsOrigin, const highp vec3 vsDirection,
         highp_mat4 uvFromViewMatrix, const highp sampler2D vsZBuffer,
         const float vsZThickness, const highp float nearPlaneZ, const float stride,
         const float jitterFraction, const highp float maxSteps, const float maxRayTraceDistance,
-        out highp vec2 hitPixel, out highp vec3 vsHitPoint) {
+        const bool hiZ, const int maxHiZLevel,
+        out highp vec3 vsHitPoint, out float hitConfidence) {
+    vsHitPoint = vsOrigin;
+    hitConfidence = 1.0;
+
+    if (vsOrigin.z >= nearPlaneZ) {
+        return false;
+    }
+
     // Clip ray to a near plane in 3D (doesn't have to be *the* near plane, although that would be a
     // good idea)
     highp float rayLength = ((vsOrigin.z + vsDirection.z * maxRayTraceDistance) > nearPlaneZ) ?
             (nearPlaneZ - vsOrigin.z) / vsDirection.z : maxRayTraceDistance;
+    if (rayLength <= 0.0) {
+        return false;
+    }
     highp vec3 vsEndPoint = vsDirection * rayLength + vsOrigin;
 
     // Project into screen space
@@ -88,98 +76,16 @@ bool traceScreenSpaceRay(const highp vec3 vsOrigin, const highp vec3 vsDirection
     highp vec2 P0 = H0.xy * k0;
     highp vec2 P1 = H1.xy * k1;
 
-    // TODO:
-    // [Optional clipping to frustum sides here]
-
-    // Initialize to off screen
-    hitPixel = vec2(-1.0, -1.0);
-
-    // If the line is degenerate, make it cover at least one pixel to avoid handling zero-pixel
-    // extent as a special case later
-    P1 += vec2((distanceSquared(P0, P1) < 0.0001) ? 0.01 : 0.0);
-
-    highp vec2 delta = P1 - P0;
-
-    // Permute so that the primary iteration is in x to reduce large branches later
-    bool permute = false;
-    if (abs(delta.x) < abs(delta.y)) {
-        // More-vertical line. Create a permutation that swaps x and y in the output
-        permute = true;
-        // Directly swizzle the inputs
-        delta = delta.yx;
-        P1 = P1.yx;
-        P0 = P0.yx;
+    if (hiZ) {
+        highp vec3 S0 = vec3(P0, H0.z * k0);
+        highp vec3 S1 = vec3(P1, H1.z * k1);
+        return traceHiZ(vsZBuffer, S0, S1 - S0, Q0, Q1, k0, k1, vsZThickness,
+                maxHiZLevel, int(maxSteps), vsHitPoint, hitConfidence);
     }
 
-    // From now on, "x" is the primary iteration direction and "y" is the secondary one
-
-    float stepDirection = sign(delta.x);
-    highp float invdx = stepDirection / delta.x;
-    highp vec2 dP = vec2(stepDirection, invdx * delta.y);
-
-    // Track the derivatives of Q and k
-    highp vec3  dQ = (Q1 - Q0) * invdx;
-    highp float dk = (k1 - k0) * invdx;
-
-    // Scale derivatives by the desired pixel stride
-    dP *= stride; dQ *= stride; dk *= stride;
-
-    // Offset the starting values by the jitter fraction
-    P0 += dP * jitterFraction; Q0 += dQ * jitterFraction; k0 += dk * jitterFraction;
-
-    // Slide P from P0 to P1, (now-homogeneous) Q from Q0 to Q1, and k from k0 to k1
-    highp vec3  Q = Q0;
-    highp float k = k0;
-
-    // We track the ray depth at +/- 1/2 pixel to treat pixels as clip-space solid voxels. Because
-    // the depth at -1/2 for a given pixel will be the same as at +1/2 for the previous iteration,
-    // we actually only have to compute one value per iteration.
-    highp float prevZMaxEstimate = vsOrigin.z;
-    highp float stepCount = 0.0;
-    highp float rayZMax = prevZMaxEstimate;
-    highp float rayZMin = prevZMaxEstimate;
-    highp float sceneZMax = rayZMax + 1e4;
-
-    // P1.x is never modified after this point, so pre-scale it by the step direction for a signed
-    // comparison
-    highp float end = P1.x * stepDirection;
-
-    // We only advance the z field of Q in the inner loop, since Q.xy is never used until after the
-    // loop terminates.
-
-    for (highp vec2 P = P0;
-        ((P.x * stepDirection) <= end) &&
-        (stepCount < maxSteps) &&
-        ((rayZMax < sceneZMax - vsZThickness) ||
-            (rayZMin > sceneZMax)) &&
-        (sceneZMax != 0.0);
-        P += dP, Q.z += dQ.z, k += dk, stepCount += 1.0) {
-
-        hitPixel = permute ? P.yx : P;
-
-        // The depth range that the ray covers within this loop iteration.  Assume that the ray is
-        // moving in increasing z and swap if backwards.  Because one end of the interval is shared
-        // between adjacent iterations, we track the previous value and then swap as needed to
-        // ensure correct ordering
-        rayZMin = prevZMaxEstimate;
-
-        // Compute the value at 1/2 pixel into the future
-        rayZMax = (dQ.z * 0.5 + Q.z) / (dk * 0.5 + k);
-        prevZMaxEstimate = rayZMax;
-        if (rayZMin > rayZMax) { swap(rayZMin, rayZMax); }
-
-        // View-space z of the background
-        // TODO: explore if we can avoid the linearization of the depth sample here.
-        sceneZMax = linearizeDepth(texelFetch(vsZBuffer, int2(hitPixel), 0).r);
-    } // pixel on ray
-
-    Q.xy += dQ.xy * stepCount;
-    vsHitPoint = Q * (1.0 / k);
-    // Matches the new loop condition:
-    return (rayZMax >= sceneZMax - vsZThickness) && (rayZMin <= sceneZMax);
+    return traceLinear(vsZBuffer, P0, P1, Q0, Q1, k0, k1, vsOrigin.z, vsZThickness, stride,
+            jitterFraction, maxSteps, vsHitPoint);
 }
-
-// -- end "BSD 2-clause license" -------------------------------------------------------------------
 
 highp mat4 scaleMatrix(const highp float x, const highp float y) {
     mat4 m = mat4(1.0);
@@ -202,61 +108,100 @@ highp mat4 scaleMatrix(const highp float x, const highp float y) {
  */
 vec4 evaluateScreenSpaceReflections(const highp vec3 wsRayDirection) {
     vec4 Fr = vec4(0.0);
-    highp vec3 wsRayStart = shading_position + frameUniforms.ssrBias * wsRayDirection;
-
-    // ray start/end in view space
-    highp vec3 vsOrigin = mulMat4x4Float3(getViewFromWorldMatrix(), wsRayStart).xyz;
+    int flags = frameUniforms.ssrFlags;
+    bool snapOrigin = (flags & SSR_FLAG_SNAP_ORIGIN) != 0;
+    bool hiZ = (flags & SSR_FLAG_HIZ) != 0;
 
     // the view matrix is guaranteed to be a rigid transform
     highp vec3 vsDirection = mulMat3x3Float3(getViewFromWorldMatrix(), wsRayDirection);
-
-    float vsZThickness = frameUniforms.ssrThickness;
-    highp float nearPlaneZ = -frameUniforms.nearOverFarMinusNear / frameUniforms.oneOverFarMinusNear;
-    float stride = frameUniforms.ssrStride;
-
-    highp vec2 fragCoord = gl_FragCoord.xy;
-    fragCoord += vec2(frameUniforms.temporalNoise); // 0 when TAA is not used
-    float jitterFraction = interleavedGradientNoise(fragCoord);
-
-    float maxRayTraceDistance = frameUniforms.ssrDistance;
+    // Rays pointing straight toward the camera fade to zero below.
+    if (vsDirection.z >= 0.999) {
+        return Fr;
+    }
 
     highp vec2 res = vec2(textureSize(sampler0_structure, 0).xy);
     highp mat4 uvFromViewMatrix =
         scaleMatrix(res.x, res.y) *
         frameUniforms.ssrUvFromViewMatrix;
 
-    highp float maxSteps = float(max(res.x, res.y));
+    highp vec3 vsPos = mulMat4x4Float3(getViewFromWorldMatrix(), shading_position).xyz;
+    if (snapOrigin) {
+        // When tracing against a conservatively downsampled or unjittered (TAA) depth buffer,
+        // lift the origin along the view ray to the starting texel's nearest depth so flat
+        // surfaces do not start behind the conservative envelope and self-intersect immediately.
+        highp vec4 hs = mulMat4x4Float3(uvFromViewMatrix, vsPos);
+        if (hs.w > 0.0) {
+            highp ivec2 coord = clamp(ivec2(floor(hs.xy / hs.w)), ivec2(0), ivec2(res) - 1);
+            highp float d = texelFetch(sampler0_structure, coord, 0).r;
+            if (d > 0.0) {
+                highp float sceneZ = linearizeDepth(d);
+                // A larger gap means that the texel's depth comes from another object in front.
+                const float maxRelativeLift = 0.1;
+                if (sceneZ > vsPos.z && sceneZ - vsPos.z < maxRelativeLift * -vsPos.z) {
+                    if (isPerspectiveProjection()) {
+                        vsPos *= sceneZ / vsPos.z;
+                    } else {
+                        vsPos.z = sceneZ;
+                    }
+                }
+            }
+        }
+    }
+    highp vec3 vsOrigin = vsPos + frameUniforms.ssrBias * vsDirection;
 
-    // Outputs from the traceScreenSpaceRay function.
-    highp vec2 hitPixel;  // not currently used
+    float vsZThickness = frameUniforms.ssrThickness;
+    highp float nearPlaneZ = -frameUniforms.nearOverFarMinusNear / frameUniforms.oneOverFarMinusNear;
+    float stride = frameUniforms.ssrStride;
+
+    float jitterFraction = 0.0;
+    if (!hiZ) {
+        highp vec2 fragCoord = gl_FragCoord.xy;
+        fragCoord += vec2(frameUniforms.temporalNoise); // 0 when TAA is not used
+        jitterFraction = interleavedGradientNoise(fragCoord);
+    }
+
+    float maxRayTraceDistance = frameUniforms.ssrDistance;
+    highp float maxSteps = hiZ ? float(frameUniforms.ssrHiZMaxSteps) : max(res.x, res.y);
+
     highp vec3 vsHitPoint;
-
+    float hitConfidence;
     if (traceScreenSpaceRay(vsOrigin, vsDirection, uvFromViewMatrix, sampler0_structure,
-            vsZThickness, nearPlaneZ, stride, jitterFraction, maxSteps,
-            maxRayTraceDistance, hitPixel, vsHitPoint)) {
+            vsZThickness, nearPlaneZ, stride, jitterFraction, maxSteps, maxRayTraceDistance,
+            hiZ, frameUniforms.ssrHiZMaxLevel, vsHitPoint, hitConfidence)) {
         highp vec4 reprojected = mulMat4x4Float3(frameUniforms.ssrReprojection, vsHitPoint);
-        reprojected.xy *= (1.0 / reprojected.w);
+        if (reprojected.w > 0.0) {
+            reprojected.xy *= (1.0 / reprojected.w);
 
-        // Compute the screen-space reflection's contribution.
+            // Compute the screen-space reflection's contribution.
 
-        // TODO: parameterize fadeRate.
-        const float fadeRateEdge = 12.0;
-        const float fadeRateDistance = 4.0;
+            // TODO: parameterize fadeRate.
+            const float fadeRateEdge = 12.0;
+            const float fadeRateDistance = 4.0;
 
-        // Fade the reflections out near the edges.
-        vec2 edgeFactor = max(fadeRateEdge * abs(reprojected.xy - 0.5) - (fadeRateEdge * 0.5 - 1.0), 0.0);
-        float fade = saturate(1.0 - dot(edgeFactor, edgeFactor));
+            // Fade the reflections out near the edges.
+            vec2 edgeFactor = max(
+                    fadeRateEdge * abs(reprojected.xy - 0.5) - (fadeRateEdge * 0.5 - 1.0), 0.0);
+            float fade = saturate(1.0 - dot(edgeFactor, edgeFactor));
 
-        // Fade the reflections out near maxRayTraceDistance.
-        float t = distance(vsOrigin, vsHitPoint) / maxRayTraceDistance;
-        fade *= saturate(fadeRateDistance - fadeRateDistance * t);
+            // Fade the reflections out near maxRayTraceDistance.
+            float t = distance(vsOrigin, vsHitPoint) / maxRayTraceDistance;
+            fade *= saturate(fadeRateDistance - fadeRateDistance * t);
 
-        // Fade when pointing towards the camera (likely to hit a backface)
-        // note: vsDirection.z is the cos(vsDirection, view)
-        fade *= (1.0 - max(0.0, vsDirection.z));
+            // Fade when pointing towards the camera (likely to hit a backface)
+            // note: vsDirection.z is the cos(vsDirection, view)
+            fade *= (1.0 - max(0.0, vsDirection.z));
+            fade *= hitConfidence;
 
-        // we output a premultiplied alpha color because this is going to be mipmapped
-        Fr = vec4(textureLod(sampler0_ssr, reprojected.xy, 0.0).rgb * fade, fade);
+            if (fade > 0.0) {
+                vec3 sampleColor = textureLod(sampler0_ssr, reprojected.xy, 0.0).rgb;
+                // Rejects NaN and Inf. isnan() and isinf() don't exist in WGSL.
+                if (all(lessThanEqual(sampleColor, vec3(MEDIUMP_FLT_MAX)))) {
+                    sampleColor = max(sampleColor, vec3(0.0));
+                    // we output a premultiplied alpha color because this is going to be mipmapped
+                    Fr = vec4(sampleColor * fade, fade);
+                }
+            }
+        }
     }
     return Fr;
 }

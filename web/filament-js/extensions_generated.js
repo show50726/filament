@@ -189,6 +189,8 @@ Filament.loadGeneratedExtensions = function() {
             maxDistance: 3.0,
             stride: 2.0,
             enabled: false,
+            hiZ: false,
+            resolution: 1.0,
         };
         return Object.assign(options, overrides);
     };

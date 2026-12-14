@@ -209,7 +209,8 @@ public:
 
     void prepareSSR(backend::Handle<backend::HwTexture> ssr) const noexcept;
     void prepareSSR(FEngine& engine, CameraInfo const& cameraInfo,
-            float refractionLodOffset, ScreenSpaceReflectionsOptions const& options) const noexcept;
+            float refractionLodOffset, ScreenSpaceReflectionsOptions const& options,
+            bool snapOrigin, uint8_t maxHiZLevel) const noexcept;
 
     void prepareStructure(backend::Handle<backend::HwTexture> structure) const noexcept;
     void prepareShadowMapping(FEngine const& engine, backend::Handle<backend::HwTexture> structure) const noexcept;
@@ -272,6 +273,8 @@ public:
     void setScreenSpaceRefractionEnabled(bool const enabled) noexcept { mScreenSpaceRefractionEnabled = enabled; }
 
     bool isScreenSpaceRefractionEnabled() const noexcept { return mScreenSpaceRefractionEnabled; }
+
+    bool hasVisibleScreenSpaceRefraction() const noexcept;
 
     bool isScreenSpaceReflectionEnabled() const noexcept { return mScreenSpaceReflectionsOptions.enabled; }
 

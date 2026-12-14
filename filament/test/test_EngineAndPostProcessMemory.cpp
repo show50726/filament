@@ -16,6 +16,7 @@
 
 #include "CommandStreamDispatcher.h"
 #include "MockDriver.h"
+#include "PostProcessManager.h"
 
 #include "details/Engine.h"
 #include "details/View.h"
@@ -27,13 +28,19 @@
 #include <filament/Camera.h>
 #include <filament/ColorGrading.h>
 #include <filament/Engine.h>
+#include <filament/IndexBuffer.h>
+#include <filament/Material.h>
 #include <filament/Options.h>
+#include <filament/RenderableManager.h>
 #include <filament/Renderer.h>
 #include <filament/Scene.h>
 #include <filament/SwapChain.h>
 #include <filament/ToneMapper.h>
+#include <filament/VertexBuffer.h>
 #include <filament/View.h>
 #include <filament/Viewport.h>
+
+#include <filamat/MaterialBuilder.h>
 
 #include <backend/DriverEnums.h>
 #include <backend/Handle.h>
@@ -55,6 +62,7 @@
 #include <string>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -76,6 +84,7 @@ struct ResourceTrace {
     size_t staticShadowUboCreations UTILS_GUARDED_BY(lock) = 0;
     size_t perViewUboCreations UTILS_GUARDED_BY(lock) = 0;
     size_t starburstTextureCreations UTILS_GUARDED_BY(lock) = 0;
+    std::vector<std::pair<uint32_t, uint32_t>> ssrArraySizes UTILS_GUARDED_BY(lock);
 };
 
 class TrackingDriver : public MockDriver {
@@ -120,12 +129,16 @@ public:
     }
 
     void createTextureR(TextureHandle th, SamplerType target, uint8_t, TextureFormat format,
-            uint8_t, uint32_t w, uint32_t h, uint32_t, TextureUsage, ImmutableCString&&) {
+            uint8_t, uint32_t w, uint32_t h, uint32_t depth, TextureUsage, ImmutableCString&&) {
         LockGuard const guard(mTrace->lock);
         mTrace->liveTextures[th.getId()] = { w, h, format };
         if (target == SamplerType::SAMPLER_2D && format == TextureFormat::R8 && w == 256 &&
                 h == 1) {
             mTrace->starburstTextureCreations++;
+        }
+        if (target == SamplerType::SAMPLER_2D_ARRAY && depth == 2 &&
+                format == TextureFormat::RGBA16F) {
+            mTrace->ssrArraySizes.emplace_back(w, h);
         }
     }
 
@@ -518,6 +531,27 @@ TEST(EngineAndPostProcessMemoryTest, PostProcessResourcesAreLazyAndLeakFree) {
     }
     engine->flushAndWait();
     EXPECT_TRUE(hasLiveDescriptorSetTag("SsrPassDescriptorSet"));
+
+    // Exercise both the dedicated Hi-Z pyramid and reuse of the structure buffer,
+    // then switch back to linear tracing before checking resource lifetimes.
+    EXPECT_FALSE(view->getScreenSpaceReflectionsOptions().hiZ);
+    EXPECT_EQ(1.0f, view->getScreenSpaceReflectionsOptions().resolution);
+    constexpr float scales[] = { 1.0f, 0.25f, 0.5f, 1.0f, 0.5f };
+    for (int i = 0; i < 5; ++i) {
+        ssrOptions.hiZ = i < 4;
+        ssrOptions.resolution = scales[i];
+        aoOptions.enabled = i != 3;
+        aoOptions.resolution = i == 0 ? 0.5f : 1.0f;
+        view->setScreenSpaceReflectionsOptions(ssrOptions);
+        view->setAmbientOcclusionOptions(aoOptions);
+        EXPECT_EQ(ssrOptions.hiZ, view->getScreenSpaceReflectionsOptions().hiZ);
+        EXPECT_EQ(scales[i], view->getScreenSpaceReflectionsOptions().resolution);
+        if (renderer->beginFrame(swapChain)) {
+            renderer->render(view);
+            renderer->endFrame();
+        }
+        engine->flushAndWait();
+    }
     {
         LockGuard const guard(trace.lock);
         EXPECT_EQ(0u, trace.staticShadowUboCreations);
@@ -541,3 +575,167 @@ TEST(EngineAndPostProcessMemoryTest, PostProcessResourcesAreLazyAndLeakFree) {
     }
 }
 
+TEST(EngineAndPostProcessMemoryTest, SsrOptionsAndLowResMipmapSwitchAreLeakFree) {
+    // Dimension & Hi-Z mip level helpers handle rounding, 32x32 floor, and SSR_HIZ_MAX_LEVELS cap.
+    EXPECT_EQ(math::uint2(64, 32), PostProcessManager::getStructureDimensions(128, 64, 0.5f));
+    EXPECT_EQ(math::uint2(161, 91), PostProcessManager::getStructureDimensions(641, 361, 0.25f));
+    EXPECT_EQ(math::uint2(32, 32), PostProcessManager::getStructureDimensions(64, 64, 0.25f));
+    EXPECT_EQ(PostProcessManager::SSR_HIZ_MAX_LEVELS,
+            PostProcessManager::getSsrHiZLevelCount(1920, 1080));
+    EXPECT_EQ(6u, PostProcessManager::getSsrHiZLevelCount(32, 32));
+
+    ResourceTrace trace;
+    TrackingPlatform platform(&trace);
+    Engine* engine = Engine::Builder()
+            .backend(Backend::NOOP)
+            .platform(&platform)
+            .build();
+    ASSERT_NE(nullptr, engine);
+
+    SwapChain* swapChain = engine->createSwapChain(128, 64);
+    Renderer* renderer = engine->createRenderer();
+    Scene* emptyScene = engine->createScene();
+    Scene* refractScene = engine->createScene();
+    View* view = engine->createView();
+    Entity const camEntity = engine->getEntityManager().create();
+    Camera* camera = engine->createCamera(camEntity);
+    camera->setProjection(45.0, 2.0, 0.1, 100.0);
+    camera->lookAt({ 0, 0, 4 }, { 0, 0, 0 }, { 0, 1, 0 });
+    view->setCamera(camera);
+    view->setViewport({ 0, 0, 128, 64 });
+    view->setFrustumCullingEnabled(false);
+
+    // Resolution rounds to 0.25, 0.5, or 1.0 and scalar fields are clamped.
+    ScreenSpaceReflectionsOptions opts{};
+    opts.thickness = -1.0f;
+    opts.bias = -0.5f;
+    opts.maxDistance = -2.0f;
+    opts.stride = 0.25f;
+    opts.resolution = 0.1f;
+    view->setScreenSpaceReflectionsOptions(opts);
+    auto got = view->getScreenSpaceReflectionsOptions();
+    EXPECT_EQ(0.0f, got.thickness);
+    EXPECT_EQ(0.0f, got.bias);
+    EXPECT_EQ(0.0f, got.maxDistance);
+    EXPECT_EQ(1.0f, got.stride);
+    EXPECT_EQ(0.25f, got.resolution);
+
+    for (auto const [inRes, expectedRes] : {
+            std::pair{ 0.37f, 0.25f }, std::pair{ 0.375f, 0.5f },
+            std::pair{ 0.74f, 0.5f }, std::pair{ 0.75f, 1.0f }, std::pair{ 2.0f, 1.0f } }) {
+        opts.resolution = inRes;
+        view->setScreenSpaceReflectionsOptions(opts);
+        EXPECT_EQ(expectedRes, view->getScreenSpaceReflectionsOptions().resolution) << inRes;
+    }
+
+    // Build a minimal screen-space refractive triangle.
+    filamat::MaterialBuilder::init();
+    filamat::MaterialBuilder mb;
+    mb.name("test_refract_ssr")
+            .shading(Shading::LIT)
+            .refractionMode(RefractionMode::SCREEN_SPACE)
+            .refractionType(RefractionType::THIN)
+            .reflectionMode(ReflectionMode::SCREEN_SPACE)
+            .materialSource("void material(inout MaterialInputs m) { prepareMaterial(m); }");
+    filamat::Package pkg = mb.build(downcast(engine)->getJobSystem());
+    filamat::MaterialBuilder::shutdown();
+    ASSERT_TRUE(pkg.isValid());
+    Material* refractMat = Material::Builder().package(pkg.getData(), pkg.getSize()).build(*engine);
+    ASSERT_NE(nullptr, refractMat);
+
+    static constexpr math::float3 kVerts[3] = {
+        { -1, -1, 0 }, { 1, -1, 0 }, { 0, 1, 0 }
+    };
+    static constexpr uint16_t kIdx[3] = { 0, 1, 2 };
+    VertexBuffer* vb = VertexBuffer::Builder()
+            .vertexCount(3).bufferCount(1)
+            .attribute(VertexAttribute::POSITION, 0, VertexBuffer::AttributeType::FLOAT3, 0, 12)
+            .build(*engine);
+    vb->setBufferAt(*engine, 0, VertexBuffer::BufferDescriptor(kVerts, sizeof(kVerts)));
+    IndexBuffer* ib = IndexBuffer::Builder()
+            .indexCount(3).bufferType(IndexBuffer::IndexType::USHORT)
+            .build(*engine);
+    ib->setBuffer(*engine, IndexBuffer::BufferDescriptor(kIdx, sizeof(kIdx)));
+    Entity const triEntity = engine->getEntityManager().create();
+    RenderableManager::Builder(1)
+            .boundingBox({ { -1, -1, -1 }, { 1, 1, 1 } })
+            .material(0, refractMat->getDefaultInstance())
+            .geometry(0, RenderableManager::PrimitiveType::TRIANGLES, vb, ib)
+            .build(*engine, triEntity);
+    refractScene->addEntity(triEntity);
+
+    auto renderFrames = [&](int count) {
+        for (int i = 0; i < count; ++i) {
+            if (renderer->beginFrame(swapChain)) {
+                renderer->render(view);
+                renderer->endFrame();
+            }
+            engine->flushAndWait();
+        }
+    };
+
+    opts.enabled = true;
+    opts.hiZ = true;
+    opts.resolution = 0.5f;
+    opts.maxDistance = 3.0f;
+    view->setScreenSpaceReflectionsOptions(opts);
+    view->setScreenSpaceRefractionEnabled(true);
+
+    // Without visible screen-space refraction, the shared SSR 2D array uses trace size (64x32).
+    view->setScene(emptyScene);
+    renderFrames(2);
+    EXPECT_EQ(256, downcast(view)->getFrameUniforms().itemAt(0).ssrHiZMaxSteps);
+    constexpr int32_t SSR_FLAG_HIZ = 2;
+    EXPECT_TRUE(downcast(view)->getFrameUniforms().itemAt(0).ssrFlags & SSR_FLAG_HIZ);
+    {
+        LockGuard const guard(trace.lock);
+        ASSERT_FALSE(trace.ssrArraySizes.empty());
+        EXPECT_EQ(std::pair(64u, 32u), trace.ssrArraySizes.back());
+    }
+
+    // Switching to a scene with a visible screen-space refractive mesh promotes it to 128x64.
+    view->setScene(refractScene);
+    renderFrames(2);
+    {
+        LockGuard const guard(trace.lock);
+        ASSERT_FALSE(trace.ssrArraySizes.empty());
+        EXPECT_EQ(std::pair(128u, 64u), trace.ssrArraySizes.back());
+    }
+
+    // Switching back and destroying the refractive scene must not dereference stale scene state.
+    view->setScene(emptyScene);
+    engine->destroy(triEntity);
+    engine->getEntityManager().destroy(triEntity);
+    engine->destroy(ib);
+    engine->destroy(vb);
+    engine->destroy(refractMat);
+    engine->destroy(refractScene);
+    renderFrames(2);
+    {
+        LockGuard const guard(trace.lock);
+        EXPECT_EQ(std::pair(64u, 32u), trace.ssrArraySizes.back());
+    }
+
+    opts.resolution = 1.0f;
+    view->setScreenSpaceReflectionsOptions(opts);
+    renderFrames(1);
+    EXPECT_EQ(128, downcast(view)->getFrameUniforms().itemAt(0).ssrHiZMaxSteps);
+
+    opts.hiZ = false;
+    view->setScreenSpaceReflectionsOptions(opts);
+    renderFrames(1);
+    EXPECT_FALSE(downcast(view)->getFrameUniforms().itemAt(0).ssrFlags & SSR_FLAG_HIZ);
+
+    engine->destroyCameraComponent(camEntity);
+    engine->getEntityManager().destroy(camEntity);
+    engine->destroy(view);
+    engine->destroy(emptyScene);
+    engine->destroy(renderer);
+    engine->destroy(swapChain);
+    Engine::destroy(&engine);
+
+    LockGuard const guard(trace.lock);
+    EXPECT_TRUE(trace.liveBuffers.empty());
+    EXPECT_TRUE(trace.liveTextures.empty());
+    EXPECT_TRUE(trace.liveDescriptorSets.empty());
+}

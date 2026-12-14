@@ -240,8 +240,15 @@ struct PerViewUib { // NOLINT(cppcoreguidelines-pro-type-member-init)
     // space. Mono: motion vectors are disabled with stereo.
     math::mat4f prevClipFromWorldMatrix;
 
+    // bit 0: snap ray origin to the structure buffer's depth at the starting texel,
+    // bit 1: Hi-Z traversal instead of linear steps.
+    int32_t ssrFlags;
+    int32_t ssrHiZMaxLevel;             // highest valid Hi-Z mip level (>= 0)
+    int32_t ssrHiZMaxSteps;             // maximum Hi-Z traversal steps per ray
+    int32_t ssrReserved0;
+
     // bring PerViewUib to 2 KiB
-    math::float4 reserved[5];
+    math::float4 reserved[4];
 };
 
 // 2 KiB == 128 float4s

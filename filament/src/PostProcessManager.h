@@ -87,9 +87,20 @@ public:
         backend::TextureFormat ldrFormat{};
     };
 
+    // Maximum Hi-Z mip levels allocated for hierarchical SSR traversal.
+    static constexpr uint8_t SSR_HIZ_MAX_LEVELS = 7;
+
+    static math::uint2 getStructureDimensions(uint32_t width, uint32_t height,
+            float scale) noexcept;
+
+    static uint8_t getSsrHiZLevelCount(uint32_t width, uint32_t height,
+            uint8_t maxLevels = SSR_HIZ_MAX_LEVELS) noexcept;
+
     struct StructurePassConfig {
         float scale = 0.5f;
         bool picking{};
+        bool hiZ{};
+        bool generateMipmaps = true;
     };
 
     explicit PostProcessManager(FEngine& engine) noexcept;
@@ -114,6 +125,12 @@ public:
     StructurePassOutput structure(FrameGraph& fg,
             RenderPassBuilder const& passBuilder, uint8_t structureRenderFlags,
             uint32_t width, uint32_t height, StructurePassConfig const& config) noexcept;
+
+    void generateDepthMips(FrameGraph& fg, FrameGraphId<FrameGraphTexture> depth, bool hiZ) noexcept;
+
+    FrameGraphId<FrameGraphTexture> resampleStructure(FrameGraph& fg,
+            FrameGraphId<FrameGraphTexture> input, uint32_t width, uint32_t height,
+            float scale, bool generateMipmaps, bool conservativeDepth) noexcept;
 
     FrameGraphId<FrameGraphTexture> transparentPicking(FrameGraph& fg,
             RenderPassBuilder const& passBuilder, uint8_t structureRenderFlags,
@@ -338,7 +355,7 @@ public:
 
     // depth blitter using shaders
     FrameGraphId<FrameGraphTexture> blitDepth(FrameGraph& fg,
-            FrameGraphId<FrameGraphTexture> input) noexcept;
+            FrameGraphId<FrameGraphTexture> input, uint8_t levels = 1) noexcept;
 
     // Resolves base level of input and outputs a texture from outDesc.
     // outDesc with, height, format and samples will be overridden.

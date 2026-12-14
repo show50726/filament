@@ -280,6 +280,7 @@ set(MATERIAL_SRCS
         src/materials/antiAliasing/taa/taa.mat
         src/materials/blitArray.mat
         src/materials/blitDepth.mat
+        src/materials/resampleDepth.mat
         src/materials/blitLow.mat
         src/materials/clearDepth.mat
         src/materials/bloom/bloomDownsample.mat

@@ -1480,6 +1480,17 @@ TEST_F(MaterialCompiler, WgslConversionBakedColor) {
     EXPECT_TRUE(result.isValid());
 }
 
+TEST_F(MaterialCompiler, WgslConversionScreenSpaceReflections) {
+    MaterialBuilder builder;
+    builder.targetApi(MaterialBuilderBase::TargetApi::WEBGPU);
+    builder.material("void material(inout MaterialInputs m) { prepareMaterial(m); }");
+    builder.shading(MaterialBuilder::Shading::LIT);
+    builder.name("ScreenSpaceReflections");
+    builder.reflectionMode(MaterialBuilder::ReflectionMode::SCREEN_SPACE);
+    const Package result = builder.build(*jobSystem);
+    EXPECT_TRUE(result.isValid());
+}
+
 TEST_F(MaterialCompiler, WgslConversionSandboxLitTransparent) {
     std::string litTransparentCodeFrag(R"(
     void material(inout MaterialInputs material) {

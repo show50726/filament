@@ -1,0 +1,72 @@
+material {
+    name : resampleDepth,
+    parameters : [
+        {
+            type : sampler2d,
+            name : depth,
+            precision: high,
+            filterable: false
+        },
+        {
+            type : float2,
+            name : targetSize,
+            precision: high
+        },
+        {
+            type : bool,
+            name : conservative
+        }
+    ],
+    outputs : [
+        {
+            name : depth,
+            target : depth,
+            type : float
+        }
+    ],
+    culling: none,
+    depthWrite : true,
+    depthCulling : false,
+    domain: postprocess,
+}
+
+fragment {
+    void postProcess(inout PostProcessInputs postProcess) {
+        highp ivec2 sourceSize = textureSize(materialParams_depth, 0);
+        highp ivec2 targetSize = ivec2(materialParams.targetSize);
+        highp ivec2 targetCoord = ivec2(gl_FragCoord.xy);
+
+        highp ivec2 sourceBegin = targetCoord * sourceSize / targetSize;
+        highp ivec2 sourceEnd = ((targetCoord + 1) * sourceSize + targetSize - 1) / targetSize;
+        sourceBegin = clamp(sourceBegin, ivec2(0), sourceSize - 1);
+        sourceEnd = clamp(sourceEnd, sourceBegin + 1, sourceSize);
+
+        highp float depth;
+        if (materialParams.conservative) {
+            // Fast path for exact 2x downsampling (the common full -> half or half -> quarter case).
+            if (all(equal(sourceSize, targetSize * 2))) {
+                highp ivec2 p = targetCoord * 2;
+                highp float d0 = texelFetch(materialParams_depth, p, 0).r;
+                highp float d1 = texelFetch(materialParams_depth, p + ivec2(1, 0), 0).r;
+                highp float d2 = texelFetch(materialParams_depth, p + ivec2(0, 1), 0).r;
+                highp float d3 = texelFetch(materialParams_depth, p + ivec2(1, 1), 0).r;
+                depth = max(max(d0, d1), max(d2, d3));
+            } else {
+                // Supported scales (1, 1/2, 1/4) have ratio <= 4; rounding up means a target texel
+                // can overlap at most ceil(4) + 1 = 5 source texels per axis.
+                depth = 0.0;
+                for (int y = sourceBegin.y; y < sourceEnd.y; ++y) {
+                    for (int x = sourceBegin.x; x < sourceEnd.x; ++x) {
+                        // Filament uses reversed-Z, so the closest depth is the maximum value.
+                        depth = max(depth, texelFetch(materialParams_depth, ivec2(x, y), 0).r);
+                    }
+                }
+            }
+        } else {
+            highp ivec2 sourceCoord = (sourceBegin + sourceEnd - 1) / 2;
+            depth = texelFetch(materialParams_depth, sourceCoord, 0).r;
+        }
+
+        postProcess.depth = depth;
+    }
+}
