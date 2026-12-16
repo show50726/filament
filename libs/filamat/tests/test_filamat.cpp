@@ -2026,7 +2026,7 @@ TEST_F(MaterialCompiler, AttributelessMaterialOmitsSkinningInputs) {
         builder.material(fragmentCode);
         builder.materialVertex(vertexCode);
         builder.shading(MaterialBuilder::Shading::UNLIT);
-        builder.vertexDomain(MaterialBuilder::VertexDomain::DEVICE);
+        builder.vertexDomain(MaterialBuilder::VertexDomain::OBJECT);
         builder.platform(MaterialBuilder::Platform::MOBILE);
         builder.targetApi(MaterialBuilder::TargetApi::VULKAN);
         builder.optimization(opt);
