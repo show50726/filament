@@ -82,20 +82,20 @@ void skinPosition(inout vec3 p, const uvec4 ids, const vec4 weights) {
             + weights.y * mulBoneVertex(p, uint(ids.y))
             + weights.z * mulBoneVertex(p, uint(ids.z))
             + weights.w * mulBoneVertex(p, uint(ids.w));
-        return;
+    } else {
+        // skinning for >4 weights
+        vec3 posSum = weights.x * mulBoneVertex(p, uint(ids.x));
+        posSum += weights.y * mulBoneVertex(p, uint(ids.y));
+        posSum += weights.z * mulBoneVertex(p, uint(ids.z));
+        uint pairIndex = uint(-weights.w - 1.);
+        uint pairStop = pairIndex + uint(ids.w - 3u);
+        for (uint i = pairIndex; i < pairStop; ++i) {
+            ivec2 texcoord = ivec2(i % MAX_SKINNING_BUFFER_WIDTH, i / MAX_SKINNING_BUFFER_WIDTH);
+            vec2 indexWeight = texelFetch(sampler1_indicesAndWeights, texcoord, 0).rg;
+            posSum += mulBoneVertex(p, uint(indexWeight.r)) * indexWeight.g;
+        }
+        p = posSum;
     }
-    // skinning for >4 weights
-    vec3 posSum = weights.x * mulBoneVertex(p, uint(ids.x));
-    posSum += weights.y * mulBoneVertex(p, uint(ids.y));
-    posSum += weights.z * mulBoneVertex(p, uint(ids.z));
-    uint pairIndex = uint(-weights.w - 1.);
-    uint pairStop = pairIndex + uint(ids.w - 3u);
-    for (uint i = pairIndex; i < pairStop; ++i) {
-        ivec2 texcoord = ivec2(i % MAX_SKINNING_BUFFER_WIDTH, i / MAX_SKINNING_BUFFER_WIDTH);
-        vec2 indexWeight = texelFetch(sampler1_indicesAndWeights, texcoord, 0).rg;
-        posSum += mulBoneVertex(p, uint(indexWeight.r)) * indexWeight.g;
-    }
-    p = posSum;
 }
 
 void skinNormal(inout vec3 n, const uvec4 ids, const vec4 weights) {
@@ -105,21 +105,21 @@ void skinNormal(inout vec3 n, const uvec4 ids, const vec4 weights) {
             + weights.y * mulBoneNormal(n, uint(ids.y))
             + weights.z * mulBoneNormal(n, uint(ids.z))
             + weights.w * mulBoneNormal(n, uint(ids.w));
-        return;
-    }
-    // skinning for >4 weights
-    vec3 normSum = weights.x * mulBoneNormal(n, uint(ids.x));
-    normSum += weights.y * mulBoneNormal(n, uint(ids.y));
-    normSum += weights.z * mulBoneNormal(n, uint(ids.z));
-    uint pairIndex = uint(-weights.w - 1.);
-    uint pairStop = pairIndex + uint(ids.w - 3u);
-    for (uint i = pairIndex; i < pairStop; i = i + 1u) {
-        ivec2 texcoord = ivec2(i % MAX_SKINNING_BUFFER_WIDTH, i / MAX_SKINNING_BUFFER_WIDTH);
-        vec2 indexWeight = texelFetch(sampler1_indicesAndWeights, texcoord, 0).rg;
+    } else {
+        // skinning for >4 weights
+        vec3 normSum = weights.x * mulBoneNormal(n, uint(ids.x));
+        normSum += weights.y * mulBoneNormal(n, uint(ids.y));
+        normSum += weights.z * mulBoneNormal(n, uint(ids.z));
+        uint pairIndex = uint(-weights.w - 1.);
+        uint pairStop = pairIndex + uint(ids.w - 3u);
+        for (uint i = pairIndex; i < pairStop; i = i + 1u) {
+            ivec2 texcoord = ivec2(i % MAX_SKINNING_BUFFER_WIDTH, i / MAX_SKINNING_BUFFER_WIDTH);
+            vec2 indexWeight = texelFetch(sampler1_indicesAndWeights, texcoord, 0).rg;
 
-        normSum += mulBoneNormal(n, uint(indexWeight.r)) * indexWeight.g;
+            normSum += mulBoneNormal(n, uint(indexWeight.r)) * indexWeight.g;
+        }
+        n = normSum;
     }
-    n = normSum;
 }
 
 void skinNormalTangent(inout vec3 n, inout vec3 t, const uvec4 ids, const vec4 weights) {
@@ -133,26 +133,26 @@ void skinNormalTangent(inout vec3 n, inout vec3 t, const uvec4 ids, const vec4 w
             + weights.y * mulBoneNormal(t, uint(ids.y))
             + weights.z * mulBoneNormal(t, uint(ids.z))
             + weights.w * mulBoneNormal(t, uint(ids.w));
-        return;
-    }
-    // skinning for >4 weights
-    vec3 normSum = weights.x * mulBoneNormal(n, uint(ids.x));
-    normSum += weights.y * mulBoneNormal(n, uint(ids.y)) ;
-    normSum += weights.z * mulBoneNormal(n, uint(ids.z));
-    vec3 tangSum = weights.x * mulBoneNormal(t, uint(ids.x));
-    tangSum += weights.y * mulBoneNormal(t, uint(ids.y));
-    tangSum += weights.z * mulBoneNormal(t, uint(ids.z));
-    uint pairIndex = uint(-weights.w - 1.);
-    uint pairStop = pairIndex + uint(ids.w - 3u);
-    for (uint i = pairIndex; i < pairStop; i = i + 1u) {
-        ivec2 texcoord = ivec2(i % MAX_SKINNING_BUFFER_WIDTH, i / MAX_SKINNING_BUFFER_WIDTH);
-        vec2 indexWeight = texelFetch(sampler1_indicesAndWeights, texcoord, 0).rg;
+    } else {
+        // skinning for >4 weights
+        vec3 normSum = weights.x * mulBoneNormal(n, uint(ids.x));
+        normSum += weights.y * mulBoneNormal(n, uint(ids.y)) ;
+        normSum += weights.z * mulBoneNormal(n, uint(ids.z));
+        vec3 tangSum = weights.x * mulBoneNormal(t, uint(ids.x));
+        tangSum += weights.y * mulBoneNormal(t, uint(ids.y));
+        tangSum += weights.z * mulBoneNormal(t, uint(ids.z));
+        uint pairIndex = uint(-weights.w - 1.);
+        uint pairStop = pairIndex + uint(ids.w - 3u);
+        for (uint i = pairIndex; i < pairStop; i = i + 1u) {
+            ivec2 texcoord = ivec2(i % MAX_SKINNING_BUFFER_WIDTH, i / MAX_SKINNING_BUFFER_WIDTH);
+            vec2 indexWeight = texelFetch(sampler1_indicesAndWeights, texcoord, 0).rg;
 
-        normSum += mulBoneNormal(n, uint(indexWeight.r)) * indexWeight.g;
-        tangSum += mulBoneNormal(t, uint(indexWeight.r)) * indexWeight.g;
+            normSum += mulBoneNormal(n, uint(indexWeight.r)) * indexWeight.g;
+            tangSum += mulBoneNormal(t, uint(indexWeight.r)) * indexWeight.g;
+        }
+        n = normSum;
+        t = tangSum;
     }
-    n = normSum;
-    t = tangSum;
 }
 
 #define MAX_MORPH_TARGET_BUFFER_WIDTH 2048

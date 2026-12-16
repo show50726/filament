@@ -1894,6 +1894,38 @@ static bool declaresSpecConstant(filaflat::ShaderContent const& content, uint32_
     return false;
 }
 
+// Vertex attributes carry Location; built-in inputs (e.g. VertexIndex) use BuiltIn.
+static bool hasLocationInputVariable(filaflat::ShaderContent const& content) {
+    constexpr size_t HEADER_SIZE = 5;
+    uint32_t const* const words = reinterpret_cast<uint32_t const*>(content.data());
+    size_t const wordCount = content.size() / sizeof(uint32_t);
+    std::vector<uint32_t> locationDecoratedIds;
+    std::vector<uint32_t> inputVarIds;
+    for (size_t i = HEADER_SIZE; i < wordCount;) {
+        uint32_t const instLen = words[i] >> 16;
+        uint32_t const op = words[i] & 0xFFFF;
+        if (instLen == 0 || i + instLen > wordCount) {
+            break;
+        }
+        if (op == spv::Op::OpDecorate && instLen >= 4 &&
+                words[i + 2] == spv::Decoration::DecorationLocation) {
+            locationDecoratedIds.push_back(words[i + 1]);
+        } else if (op == spv::Op::OpVariable && instLen >= 4 &&
+                words[i + 3] == spv::StorageClass::StorageClassInput) {
+            inputVarIds.push_back(words[i + 2]);
+        }
+        i += instLen;
+    }
+    for (uint32_t const varId : inputVarIds) {
+        for (uint32_t const id : locationDecoratedIds) {
+            if (id == varId) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 // Non-PCF views draw lit materials with the S2D fragment shader, so `variantFilter: [vsm]` must
 // keep it and strip its shadowing code instead. We check this via RUNTIME_CONFIG_HAS_SHADOWING,
 // which only survives SPIR-V optimization when shadowing code references it.
@@ -1965,6 +1997,53 @@ TEST_F(MaterialCompiler, SkinningFilterStripsSkinningCode) {
                 filamat::ChunkType::DictionarySpirv, ShaderModel::MOBILE,
                 filament::Variant(filament::Variant::SKN), ShaderStage::VERTEX, skn))
                 << c.filter;
+    }
+}
+
+// Attribute-less materials overwrite worldPosition without reading mesh attributes, so skinning
+// functions must inline away on non-SKN variants even without variantFilter: [skinning].
+TEST_F(MaterialCompiler, AttributelessMaterialOmitsSkinningInputs) {
+    constexpr uint32_t HAS_SKINNING = uint32_t(filament::CONFIG_MAX_RESERVED_SPEC_CONSTANTS +
+            +filament::DynamicSpecializationConstants::RUNTIME_CONFIG_HAS_SKINNING_OR_MORPHING);
+
+    static const char* const vertexCode = R"(
+        void materialVertex(inout MaterialVertexInputs material) {
+            vec2 pos = vec2(getVertexIndex() & 1, getVertexIndex() >> 1) * 2.0 - 1.0;
+            material.worldPosition = vec4(pos, 0.0, 1.0);
+        }
+    )";
+    static const char* const fragmentCode = R"(
+        void material(inout MaterialInputs material) {
+            prepareMaterial(material);
+            material.baseColor = vec4(1.0);
+        }
+    )";
+
+    for (MaterialBuilder::Optimization const opt : {
+            MaterialBuilder::Optimization::PERFORMANCE,
+            MaterialBuilder::Optimization::SIZE }) {
+        MaterialBuilder builder;
+        builder.material(fragmentCode);
+        builder.materialVertex(vertexCode);
+        builder.shading(MaterialBuilder::Shading::UNLIT);
+        builder.vertexDomain(MaterialBuilder::VertexDomain::DEVICE);
+        builder.platform(MaterialBuilder::Platform::MOBILE);
+        builder.targetApi(MaterialBuilder::TargetApi::VULKAN);
+        builder.optimization(opt);
+        Package const pkg = builder.build(*jobSystem);
+        ASSERT_TRUE(pkg.isValid()) << +static_cast<uint8_t>(opt);
+
+        for (filament::Variant const variant : {
+                filament::Variant{},
+                filament::Variant(filament::Variant::DEP),
+                filament::Variant(filament::Variant::SPECIAL_MOT_VARIANT) }) {
+            filaflat::ShaderContent vs;
+            ASSERT_TRUE(extractShader(pkg, filamat::ChunkType::MaterialSpirv,
+                    filamat::ChunkType::DictionarySpirv, ShaderModel::MOBILE,
+                    variant, ShaderStage::VERTEX, vs)) << "variant=" << +variant.key;
+            EXPECT_FALSE(hasLocationInputVariable(vs)) << "variant=" << +variant.key;
+            EXPECT_FALSE(declaresSpecConstant(vs, HAS_SKINNING)) << "variant=" << +variant.key;
+        }
     }
 }
 
