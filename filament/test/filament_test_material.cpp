@@ -963,10 +963,6 @@ static void checkResolveProgram(MaterialDefinition const& definition, FEngine co
             definition.hasSurfaceVariants() ? VARIANT_COUNT : POST_PROCESS_VARIANT_COUNT;
     for (size_t v = 0; v < variantCount; v++) {
         Variant const variant{ Variant::type_t(v) };
-        if (definition.hasSurfaceVariants() && variant.hasSkinningOrMorphing()) {
-            // resolveProgram() doesn't accept SKN, which is a spec constant.
-            continue;
-        }
         for (size_t k = 0; k < DYNAMIC_SPEC_CONST_KEY_COUNT; k++) {
             DynamicSpecConstKey const specKey{ DynamicSpecConstKey::type_t(k) };
             auto const resolved = definition.resolveProgram(variant, specKey);

@@ -347,7 +347,7 @@ const char* toString(backend::DescriptorFlags flags) noexcept {
 }
 
 // Returns a human-readable variant description.
-// For example: SKN|STE
+// For example: DEP|STE
 std::string formatVariantString(Variant variant, MaterialDomain domain) noexcept;
 
 } // namespace matdbg

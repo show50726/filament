@@ -1991,17 +1991,9 @@ TEST_F(MaterialCompiler, SkinningFilterStripsSkinningCode) {
             EXPECT_EQ(declaresSpecConstant(vs, HAS_SKINNING), c.hasSkinning)
                     << c.filter << " variant=" << +variant.key;
         }
-
-        filaflat::ShaderContent skn;
-        EXPECT_FALSE(extractShader(pkg, filamat::ChunkType::MaterialSpirv,
-                filamat::ChunkType::DictionarySpirv, ShaderModel::MOBILE,
-                filament::Variant(filament::Variant::SKN), ShaderStage::VERTEX, skn))
-                << c.filter;
     }
 }
 
-// Attribute-less materials overwrite worldPosition without reading mesh attributes, so skinning
-// functions must inline away on non-SKN variants even without variantFilter: [skinning].
 TEST_F(MaterialCompiler, AttributelessMaterialOmitsSkinningInputs) {
     constexpr uint32_t HAS_SKINNING = uint32_t(filament::CONFIG_MAX_RESERVED_SPEC_CONSTANTS +
             +filament::DynamicSpecializationConstants::RUNTIME_CONFIG_HAS_SKINNING_OR_MORPHING);
@@ -2027,6 +2019,8 @@ TEST_F(MaterialCompiler, AttributelessMaterialOmitsSkinningInputs) {
         builder.materialVertex(vertexCode);
         builder.shading(MaterialBuilder::Shading::UNLIT);
         builder.vertexDomain(MaterialBuilder::VertexDomain::OBJECT);
+        builder.variantFilter(
+                filament::UserVariantFilterMask(filament::UserVariantFilterBit::SKINNING));
         builder.platform(MaterialBuilder::Platform::MOBILE);
         builder.targetApi(MaterialBuilder::TargetApi::VULKAN);
         builder.optimization(opt);

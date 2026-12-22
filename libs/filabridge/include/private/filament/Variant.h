@@ -27,7 +27,7 @@
 #include <stdint.h>
 
 namespace filament {
-static constexpr size_t VARIANT_BITS = 5;
+static constexpr size_t VARIANT_BITS = 4;
 static constexpr size_t VARIANT_COUNT = 1 << VARIANT_BITS;
 
 using VariantList = utils::bitset<uint64_t, (VARIANT_COUNT + 63) / 64>;
@@ -42,8 +42,6 @@ struct Variant {
     Variant& operator=(Variant const& rhs) noexcept = default;
     constexpr explicit Variant(type_t key) noexcept : key(key) { }
 
-
-    // SKN: Skinning
     // DEP: Depth only
     // PCK: Picking (depth)
     // MNT: Output depth moments (depth)
@@ -52,59 +50,55 @@ struct Variant {
     // STE: Stereo rendering
     //
     //   X: either 1 or 0
-    //                            +-----+-----+-----+-----+-----+
-    // Variant                    | S2D |  0  | DEP | SKN | STE |   32
-    //                            +-----+-----+-----+-----+-----+
+    //                            +-----+-----+-----+-----+
+    // Variant                    | S2D |  0  | DEP | STE |   16
+    //                            +-----+-----+-----+-----+
     //                              MNT   PCK
     //                              \--MOT--/
     //
     // Note that public UserVariantFilterBit keeps the old 8-bit values for API compatibility.
     // Public MOTION_VECTORS (0x100) is translated to the internal MOT encoding below.
     //
-    // Note: SKN is being turned into a specialization constant
-    // (RUNTIME_CONFIG_HAS_SKINNING_OR_MORPHING), filterVariant() always removes it.
-    //
     // Standard variants:
-    //                            +-----+-----+-----+-----+-----+
-    //                            | S2D |  0  |  0  | SKN | STE |   8
-    //                            +-----+-----+-----+-----+-----+
-    //      Vertex shader            0     0     0     X     X
-    //    Fragment shader            X     0     0     0     0
-    //           Reserved            X     1     0     X     X      [-8] (PCK)
+    //                            +-----+-----+-----+-----+
+    //                            | S2D |  0  |  0  | STE |    4
+    //                            +-----+-----+-----+-----+
+    //      Vertex shader            0     0     0     X
+    //    Fragment shader            X     0     0     0
+    //           Reserved            X     1     0     X      [-4] (PCK)
     //
     // SSR variant:
-    //                            +-----+-----+-----+-----+-----+
-    //                            | MNT | PCK | DEP | SKN | STE |    2
-    //                            +-----+-----+-----+-----+-----+
-    //                SSR            1     1     1     X     1
+    //                            +-----+-----+-----+-----+
+    //                            | MNT | PCK | DEP | STE |    1
+    //                            +-----+-----+-----+-----+
+    //                SSR            1     1     1     1
     //
     // Depth variants:
-    //                            +-----+-----+-----+-----+-----+
-    //                            | MNT | PCK |  1  | SKN | STE |   16 - 2 = 14
-    //                            +-----+-----+-----+-----+-----+
-    //       Vertex depth            X     0     1     X     X
-    //      Vertex motion            1     1     1     X     0
-    //     Fragment depth            0     X     1     0     0
-    //     Fragment depth            1     0     1     0     0
-    //    Fragment motion            1     1     1     0     0
-    //                SSR            1     1     1     X     1      [  -2]
+    //                            +-----+-----+-----+-----+
+    //                            | MNT | PCK |  1  | STE |    8 - 1 = 7
+    //                            +-----+-----+-----+-----+
+    //       Vertex depth            X     0     1     X
+    //      Vertex motion            1     1     1     0
+    //     Fragment depth            0     X     1     0
+    //     Fragment depth            1     0     1     0
+    //    Fragment motion            1     1     1     0
+    //                SSR            1     1     1     1      [  -1]
     //
-    // 24 variants used (8 standard + 2 SSR + 12 depth + 2 motion vectors), 8 reserved
+    // 12 variants used (4 standard + 1 SSR + 6 depth + 1 motion vectors), 4 reserved
     //
     // note: a valid variant can be neither a valid vertex nor a valid fragment variant
-    //       (e.g.: S2D|SKN variants), the proper bits are filtered appropriately,
+    //       (e.g.: S2D|STE variants), the proper bits are filtered appropriately,
     //       see filterVariantVertex(), filterVariantFragment().
 
     type_t key = 0u;
 
     // when adding more bits, update RenderPass::CommandKey and RenderPass::PrimitiveInfo as needed
-    // when adding more bits, update VARIANT_COUNT
+    // when adding more bits, update VARIANT_BITS
     static constexpr type_t STE   = 0x01; // stereo rendering
-    static constexpr type_t SKN   = 0x02; // GPU skinning and/or morphing
-    static constexpr type_t DEP   = 0x04; // depth only variants
-    static constexpr type_t PCK   = 0x08; // picking (depth only, reserved in standard variants)
-    static constexpr type_t S2D   = 0x10; // sampler type
-    static constexpr type_t MNT   = 0x10; // variance shadow maps
+    static constexpr type_t DEP   = 0x02; // depth only variants
+    static constexpr type_t PCK   = 0x04; // picking (depth only, reserved in standard variants)
+    static constexpr type_t S2D   = 0x08; // sampler type
+    static constexpr type_t MNT   = 0x08; // variance shadow maps
     static constexpr type_t MOT   = MNT | PCK; // motion vectors (depth variants only, mono only)
 
     static constexpr type_t NO_VARIANT         = 0u;
@@ -126,13 +120,10 @@ struct Variant {
     static constexpr type_t DEPTH_VARIANT      = DEP;
 
     // this mask filters out the lighting variants
-    static constexpr type_t UNLIT_MASK         = STE | SKN;
+    static constexpr type_t UNLIT_MASK         = STE;
 
-    // returns raw variant bits
-    bool hasSkinningOrMorphing() const noexcept  { return key & SKN; }
     constexpr bool hasStereo() const noexcept    { return !isSSRVariant(*this) && (key & STE); }
 
-    void setSkinning(bool v) noexcept            { set(v, SKN); }
     void setPicking(bool v) noexcept             { set(v, PCK); }
     void setShadowSampler2D(bool v) noexcept     { set(v, S2D); }
     void setDepthMoments(bool v) noexcept        { set(v, MNT); }
@@ -146,10 +137,9 @@ struct Variant {
     }
 
     static constexpr bool isValidDepthVariant(Variant variant) noexcept {
-        // (MNT | PCK | DEP), with or without SKN, is a motion vectors variant (STE = 0).
-        // (MNT | PCK | DEP | STE), with or without SKN, is an SSR variant.
+        // SSR uses the stereo encoding of the mono-only motion vectors variant.
         return ((variant.key & DEPTH_MASK) == DEPTH_VARIANT) && !isSSRVariant(variant);
-   }
+    }
 
     static constexpr bool isValidStandardVariant(Variant variant) noexcept {
         return (variant.key & STANDARD_MASK) == STANDARD_VARIANT;
@@ -196,30 +186,23 @@ struct Variant {
     }
 
     static constexpr Variant filterVariantVertex(Variant variant) noexcept {
-        // Filter out vertex variants that are not needed. For e.g. the shadow sampler type
-        // doesn't affect the vertex shader.
-        if (isValidSurfaceVariant(variant)) {
-            if (isSSRVariant(variant)) {
-                variant.key &= ~SPECIAL_SSR_VARIANT;
-            }
-            return variant & (STE | SKN);
+        if (isSSRVariant(variant)) {
+            return {};
+        }
+        if (isValidStandardVariant(variant)) {
+            return variant & STE;
         }
         if (isMotionVectorsVariant(variant)) {
-            // Only skinning affects the vertex shader's motion vectors variant
-            return variant & (SKN | SPECIAL_MOT_VARIANT);
+            return Variant(SPECIAL_MOT_VARIANT);
         }
         if ((variant.key & DEPTH_MASK) == DEPTH_VARIANT) {
-            // Only MNT, skinning, and stereo affect the vertex shader's DEPTH variant
-            return variant & (STE | MNT | SKN | DEP);
+            return variant & (STE | MNT | DEP);
         }
         return {};
     }
 
     static constexpr Variant filterVariantFragment(Variant variant) noexcept {
-        // filter out fragment variants that are not needed. For e.g. skinning doesn't
-        // affect the fragment shader.
         if (isSSRVariant(variant)) {
-            // Skinning and morphing only affect the vertex shader.
             return Variant(SPECIAL_SSR_VARIANT);
         }
         if ((variant.key & STANDARD_MASK) == STANDARD_VARIANT) {
@@ -234,10 +217,6 @@ struct Variant {
     }
 
     static constexpr Variant filterVariant(Variant variant, bool isLit) noexcept {
-        // filter SKN out since it's turned into spec constant
-        // TODO: Remove this after SKN is fully transferred to spec constant
-        variant.key &= ~SKN;
-
         if (isSSRVariant(variant) || isValidDepthVariant(variant)) {
             return variant;
         }
@@ -296,7 +275,6 @@ struct Variant {
             if (variant.key & PCK) print("PCK");
         }
 
-        if (variant.key & SKN) print("SKN");
         return out << ")";
     }
 

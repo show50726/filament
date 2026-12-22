@@ -248,10 +248,10 @@ public:
     /*
      * The sorting material key is 32 bits and encoded as:
      *
-     * |     12     | 1 | 1 | 1 |   5   |     12     |
-     * +------------+---+---+---+-------+------------+
-     * |  material  |fog|sre|skn|variant|  instance  |
-     * +------------+---+---+---+-------+------------+
+     * |     12     | 1 | 1 | 1 | 1 |   4   |     12     |
+     * +------------+---+---+---+---+-------+------------+
+     * |  material  |fog|sre|skn| - |variant|  instance  |
+     * +------------+---+---+---+---+-------+------------+
      *
      * The variant, skinning (skn), shadow receiver (sre) and fog bits are inserted while building
      * the commands, because we don't know them before that.

@@ -6,7 +6,8 @@
 appropriate header in [RELEASE_NOTES.md](./RELEASE_NOTES.md).
 
 ## Release notes for next branch cut
-- filamat: convert SKN (skinning and morphing) variant into a specialization constant. [⚠️ **Recompile Materials**]
+- filamat: replace the SKN (skinning and morphing) variant bit with a specialization constant.
+  Recompile all materials with the matching version of `matc`. [⚠️ **New Material Version**]
 - materials: `variantFilter: [skinning]` now removes the skinning and morphing code instead of
   shaders. Skinned or morphed renderables using such a material are drawn without animation
   instead of failing with a missing variant

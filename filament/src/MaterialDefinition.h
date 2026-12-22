@@ -227,9 +227,6 @@ struct MaterialDefinition {
     // has for it. Only clears bits.
     ProgramKey resolveProgram(Variant const variant,
             DynamicSpecConstKey const specKey) const noexcept {
-        // SKN is a spec constant, no variant has it.
-        // TODO: remove with the SKN bit
-        assert_invariant(!hasSurfaceVariants() || !variant.hasSkinningOrMorphing());
         ProgramKeyMask const mask = programKeyMasks[getProgramKeyMaskIndex(variant)];
         return { variant & mask.variant, filterProgramSpecKey(specKey, mask) };
     }

@@ -30,20 +30,9 @@ namespace filament {
 
 Variant Variant::filterUserVariant(
         Variant variant, UserVariantFilterMask filterMask) noexcept {
-    // SSR is a special sentinel (MNT | PCK | DEP | STE); only the SSR and skinning filters apply
-    // to it.
+    // Only the SSR filter applies to the SSR sentinel.
     if (isSSRVariant(variant)) {
-        if (filterMask & uint32_t(UserVariantFilterBit::SSR)) {
-            variant.key &= ~SPECIAL_SSR_VARIANT;
-        }
-        if (filterMask & uint32_t(UserVariantFilterBit::SKINNING)) {
-            variant.key &= ~SKN;
-        }
-        return variant;
-    }
-
-    if (filterMask & uint32_t(UserVariantFilterBit::SKINNING)) {
-        variant.key &= ~SKN;
+        return filterMask & uint32_t(UserVariantFilterBit::SSR) ? Variant{} : variant;
     }
 
     // Motion vectors variants encode MOT as MNT | PCK, so handle them before VSM strips MNT.
@@ -89,8 +78,7 @@ constexpr inline size_t depth_variant_count() noexcept {
     size_t count = 0;
     for (size_t i = 0; i < VARIANT_COUNT; i++) {
         Variant const variant(i);
-        if (Variant::isValidDepthVariant(variant) &&
-                Variant::filterVariant(variant, true) == variant) {
+        if (Variant::isValidDepthVariant(variant)) {
             count++;
         }
     }
@@ -120,8 +108,7 @@ constexpr auto get_depth_variants() noexcept {
     size_t count = 0;
     for (size_t i = 0; i < VARIANT_COUNT; i++) {
         Variant const variant(i);
-        if (Variant::isValidDepthVariant(variant) &&
-                Variant::filterVariant(variant, true) == variant) {
+        if (Variant::isValidDepthVariant(variant)) {
             variants[count++] = variant;
         }
     }
@@ -207,9 +194,9 @@ static auto const gDepthVariants{ details::get_depth_variants() };
 static auto const gPostProcessVariants{ details::get_post_process_variants() };
 
 static_assert(reserved_is_not_valid());
-static_assert(reserved_variant_count() == 8);
-static_assert(valid_variant_count() == 24);
-static_assert(vertex_variant_count() == 4 + 8 + 2);                   // 14
+static_assert(reserved_variant_count() == 4);
+static_assert(valid_variant_count() == 12);
+static_assert(vertex_variant_count() == 2 + 4 + 1);                   // 7
 static_assert(fragment_variant_count() == 2 + 1 + (2 + 1) + 1);       // 7
 
 } // namespace details
