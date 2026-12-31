@@ -674,6 +674,9 @@ void MaterialDefinition::processSpecializationConstants(FEngine& engine) {
     specializationConstants[+ReservedSpecializationConstants::CONFIG_DEBUG_FROXEL_VISUALIZATION] =
             engine.debug.lighting.debug_froxel_visualization;
 
+    specializationConstants[+ReservedSpecializationConstants::CONFIG_DEBUG_SSR_TRACE_STATUS] =
+            engine.debug.ssr.trace_status;
+
     specializationConstants[+ReservedSpecializationConstants::CONFIG_STEREO_EYE_COUNT] =
             int(engine.getConfig().stereoscopicEyeCount);
 

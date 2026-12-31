@@ -894,6 +894,15 @@ void ViewerGui::updateUserInterface() {
         ImGui::Combo("Tracing resolution", &resolution, "Quarter\0Half\0Full\0\0");
         constexpr float RESOLUTIONS[] = { 0.25f, 0.5f, 1.0f };
         ssrefl.resolution = RESOLUTIONS[resolution];
+        bool traceStatus;
+        if (debug.getProperty("d.ssr.trace_status", &traceStatus)) {
+            ImGui::Checkbox("Debug trace status", &traceStatus);
+            debug.setProperty("d.ssr.trace_status", traceStatus);
+            if (traceStatus) {
+                ImGui::TextWrapped("Green: hit   Red: step limit   Blue: offscreen   "
+                        "Yellow: ray end   Cyan: no depth   Black: not traced");
+            }
+        }
         if (!ssrefl.hiZ) {
             ImGui::SliderFloat("Stride", &ssrefl.stride, 1.0, 10.0f);
         }

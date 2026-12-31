@@ -300,6 +300,10 @@ io::sstream& CodeGenerator::generateCommonProlog(io::sstream& out, ShaderStage c
     generateSpecializationConstant(out, "CONFIG_DEBUG_FROXEL_VISUALIZATION",
             +ReservedSpecializationConstants::CONFIG_DEBUG_FROXEL_VISUALIZATION, false);
 
+    // screen-space reflections trace status visualization
+    generateSpecializationConstant(out, "CONFIG_DEBUG_SSR_TRACE_STATUS",
+            +ReservedSpecializationConstants::CONFIG_DEBUG_SSR_TRACE_STATUS, false);
+
     // Workaround a Metal pipeline compilation error with the message:
     // "Could not statically determine the target of a texture". See surface_light_indirect.fs
     generateSpecializationConstant(out, "CONFIG_STATIC_TEXTURE_TARGET_WORKAROUND",

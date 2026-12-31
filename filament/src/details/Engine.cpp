@@ -614,6 +614,17 @@ void FEngine::init() {
                 });
             });
 
+    mDebugRegistry.registerProperty("d.ssr.trace_status", &debug.ssr.trace_status, [this] {
+        mMaterials.forEach([this](FMaterial* material) {
+            if (material->getMaterialDomain() == MaterialDomain::SURFACE) {
+                material->getPrograms().setConstants({
+                    { +ReservedSpecializationConstants::CONFIG_DEBUG_SSR_TRACE_STATUS,
+                      debug.ssr.trace_status },
+                });
+            }
+        });
+    });
+
     mInitialized = true;
 }
 

@@ -1346,6 +1346,9 @@ void FRenderer::renderJob(DriverApi& driver, LinearAllocatorArena& arena, FView&
     // --------------------------------------------------------------------------------------------
     // screen-space reflections pass
 
+    FrameGraphId<FrameGraphTexture> ssrTraceStatus;
+    filament::Viewport const ssrSvp = svp;
+    filament::Viewport const ssrXvp = xvp;
     if (traceSsr) {
         auto ssrDepth = structure;
         if (hiZ) {
@@ -1372,6 +1375,9 @@ void FRenderer::renderJob(DriverApi& driver, LinearAllocatorArena& arena, FView&
             // generate the mipchain
             PostProcessManager::generateMipmapSSR(ppm, fg,
                     reflections, ssrConfig.reflection, false, ssrConfig);
+            if (UTILS_UNLIKELY(engine.debug.ssr.trace_status)) {
+                ssrTraceStatus = ssrConfig.ssr;
+            }
         }
     }
 
@@ -1851,6 +1857,10 @@ void FRenderer::renderJob(DriverApi& driver, LinearAllocatorArena& arena, FView&
                         SamplerMagFilter::NEAREST, SamplerMinFilter::NEAREST);
             }
         }
+    }
+
+    if (UTILS_UNLIKELY(ssrTraceStatus)) {
+        input = ppm.debugDisplaySsrTraceStatus(fg, input, ssrTraceStatus, ssrSvp, ssrXvp);
     }
 
     // Debug: motion vectors visualization, see FRenderer::FRenderer()

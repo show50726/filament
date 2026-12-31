@@ -48,7 +48,7 @@ highp float distanceSquared(highp vec2 a, highp vec2 b) {
 //
 // Note: McGuire and Mara use the "cs" prefix to stand for "camera space", equivalent to Filament's
 // "view space". "cs" has been replaced with "vs" to avoid confusion.
-bool traceLinear(const highp sampler2D vsZBuffer, highp vec2 P0, highp vec2 P1,
+int traceLinear(const highp sampler2D vsZBuffer, highp vec2 P0, highp vec2 P1,
         highp vec3 Q0, highp vec3 Q1, highp float k0, highp float k1,
         const highp float vsOriginZ, const float vsZThickness, const float stride,
         const float jitterFraction, const highp float maxSteps, out highp vec3 vsHitPoint) {
@@ -120,7 +120,7 @@ bool traceLinear(const highp sampler2D vsZBuffer, highp vec2 P0, highp vec2 P1,
 
         highp vec2 hitPixel = permute ? P.yx : P;
         if (any(lessThan(hitPixel, vec2(0.0))) || any(greaterThanEqual(hitPixel, bufferSize))) {
-            return false;
+            return SSR_OFFSCREEN;
         }
 
         // The depth range that the ray covers within this loop iteration.  Assume that the ray is
@@ -143,7 +143,13 @@ bool traceLinear(const highp sampler2D vsZBuffer, highp vec2 P0, highp vec2 P1,
     Q.xy += dQ.xy * stepCount;
     vsHitPoint = Q * (1.0 / k);
     // Matches the new loop condition:
-    return depth > 0.0 && rayZMax >= sceneZMax - vsZThickness && rayZMin <= sceneZMax;
+    if (depth > 0.0 && rayZMax >= sceneZMax - vsZThickness && rayZMin <= sceneZMax) {
+        return SSR_HIT;
+    }
+    if (stepCount >= maxSteps) {
+        return SSR_MAX_STEPS;
+    }
+    return stepCount > 0.0 && depth == 0.0 ? SSR_NO_DEPTH : SSR_RAY_END;
 }
 
 // -- end "BSD 2-clause license" -------------------------------------------------------------------

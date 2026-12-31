@@ -27,6 +27,7 @@
 
 #include <filament/Camera.h>
 #include <filament/ColorGrading.h>
+#include <filament/DebugRegistry.h>
 #include <filament/Engine.h>
 #include <filament/IndexBuffer.h>
 #include <filament/Material.h>
@@ -542,6 +543,7 @@ TEST(EngineAndPostProcessMemoryTest, PostProcessResourcesAreLazyAndLeakFree) {
         ssrOptions.resolution = scales[i];
         aoOptions.enabled = i != 3;
         aoOptions.resolution = i == 0 ? 0.5f : 1.0f;
+        EXPECT_TRUE(engine->getDebugRegistry().setProperty("d.ssr.trace_status", i == 1));
         view->setScreenSpaceReflectionsOptions(ssrOptions);
         view->setAmbientOcclusionOptions(aoOptions);
         EXPECT_EQ(ssrOptions.hiZ, view->getScreenSpaceReflectionsOptions().hiZ);

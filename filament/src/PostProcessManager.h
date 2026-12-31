@@ -132,6 +132,10 @@ public:
             FrameGraphId<FrameGraphTexture> input, uint32_t width, uint32_t height,
             float scale, bool generateMipmaps, bool conservativeDepth) noexcept;
 
+    FrameGraphId<FrameGraphTexture> debugDisplaySsrTraceStatus(FrameGraph& fg,
+            FrameGraphId<FrameGraphTexture> input, FrameGraphId<FrameGraphTexture> ssr,
+            Viewport const& svp, Viewport const& xvp) noexcept;
+
     FrameGraphId<FrameGraphTexture> transparentPicking(FrameGraph& fg,
             RenderPassBuilder const& passBuilder, uint8_t structureRenderFlags,
             uint32_t width, uint32_t height, float scale) noexcept;

@@ -1930,8 +1930,11 @@ FrameGraphId<FrameGraphTexture> PostProcessManager::generateMipmapSSR(
             input = ppm.resolve(fg, "ssr", input, { .levels = 1 });
             // Then blit into an appropriate texture, this handles scaling and format conversion.
             // The input/output sizes may differ when non-homogenous DSR is enabled.
+            // Status colors are categorical. Do not blend adjacent rays when upscaling.
+            bool const status = ppm.mEngine.debug.ssr.trace_status && output == config.reflection;
             input = ppm.blit(fg, false, input, { 0, 0, desc.width, desc.height }, outDesc,
-                    SamplerMagFilter::LINEAR, SamplerMinFilter::LINEAR);
+                    status ? SamplerMagFilter::NEAREST : SamplerMagFilter::LINEAR,
+                    status ? SamplerMinFilter::NEAREST : SamplerMinFilter::LINEAR);
         }
     }
 
@@ -4589,6 +4592,56 @@ FrameGraphId<FrameGraphTexture> PostProcessManager::debugDisplayMotionVectors(Fr
             });
 
     return debugPass->output;
+}
+
+FrameGraphId<FrameGraphTexture> PostProcessManager::debugDisplaySsrTraceStatus(
+        FrameGraph& fg, FrameGraphId<FrameGraphTexture> input,
+        FrameGraphId<FrameGraphTexture> const ssr,
+        filament::Viewport const& svp, filament::Viewport const& xvp) noexcept {
+    if (ssr) {
+        // Map the displayed logical viewport (xvp) back into the SSR texture's physical area (svp)
+        // so guard-band padding is cropped rather than stretched.
+        float4 const viewport{
+                float(xvp.left) / float(svp.width), float(xvp.bottom) / float(svp.height),
+                float(xvp.width) / float(svp.width), float(xvp.height) / float(svp.height) };
+
+        struct SsrTraceStatusData {
+            FrameGraphId<FrameGraphTexture> color;
+            FrameGraphId<FrameGraphTexture> status;
+        };
+
+        auto const& traceStatusPass = fg.addPass<SsrTraceStatusData>("SSR trace status debug pass",
+                [&](FrameGraph::Builder& builder, auto& data) {
+                    data.color = builder.read(input,
+                            FrameGraphTexture::Usage::COLOR_ATTACHMENT);
+                    data.color = builder.write(data.color,
+                            FrameGraphTexture::Usage::COLOR_ATTACHMENT);
+                    data.status = builder.sample(ssr);
+                    builder.declareRenderPass("SSR trace status target", {
+                            .attachments = { .color = { data.color }}
+                    });
+                },
+                [this, viewport](FrameGraphResources const& resources, auto const& data,
+                        DriverApi& driver) {
+                    bindPostProcessDescriptorSet(driver);
+                    bindPerRenderableDescriptorSet(driver);
+
+                    auto const out = resources.getRenderPassInfo();
+                    auto const status = resources.getTexture(data.status);
+                    auto const& material = getPostProcessMaterial("blitArray");
+                    FMaterialInstance* const mi = getMaterialInstance(mEngine, driver, material);
+                    mi->setParameter("color", status, SamplerParams{
+                            .filterMag = SamplerMagFilter::NEAREST,
+                            .filterMin = SamplerMinFilter::NEAREST_MIPMAP_NEAREST });
+                    mi->setParameter("viewport", viewport);
+                    mi->setParameter("layerIndex", 1);
+                    mi->setParameter("levelOfDetail", 0.0f);
+                    commitAndRenderFullScreenQuad(driver, out, mi);
+                    unbindAllDescriptorSets(driver);
+                });
+        input = traceStatusPass->color;
+    }
+    return input;
 }
 
 } // namespace filament

@@ -7,6 +7,20 @@
 const int SSR_FLAG_SNAP_ORIGIN = 1;
 const int SSR_FLAG_HIZ = 2;
 
+const int SSR_HIT = 0;
+const int SSR_MAX_STEPS = 1;
+const int SSR_OFFSCREEN = 2;
+const int SSR_RAY_END = 3;
+const int SSR_NO_DEPTH = 4;
+
+vec4 getSsrTraceStatusColor(int status) {
+    if (status == SSR_HIT)        return vec4(0.0, 1.0, 0.0, 1.0);
+    if (status == SSR_MAX_STEPS)  return vec4(1.0, 0.0, 0.0, 1.0);
+    if (status == SSR_OFFSCREEN)  return vec4(0.0, 0.0, 1.0, 1.0);
+    if (status == SSR_NO_DEPTH)   return vec4(0.0, 1.0, 1.0, 1.0);
+    return vec4(1.0, 1.0, 0.0, 1.0);
+}
+
 // Copied from depthUtils.fs
 highp float linearizeDepth(highp float depth) {
     // Our far plane is at infinity, which causes a division by zero below, which in turn
@@ -20,13 +34,13 @@ highp float linearizeDepth(highp float depth) {
 }
 
 // Defined in surface_light_reflections_linear.fs
-bool traceLinear(const highp sampler2D vsZBuffer, highp vec2 P0, highp vec2 P1,
+int traceLinear(const highp sampler2D vsZBuffer, highp vec2 P0, highp vec2 P1,
         highp vec3 Q0, highp vec3 Q1, highp float k0, highp float k1,
         const highp float vsOriginZ, const float vsZThickness, const float stride,
         const float jitterFraction, const highp float maxSteps, out highp vec3 vsHitPoint);
 
 // Defined in surface_light_reflections_hiz.fs
-bool traceHiZ(const highp sampler2D depthBuffer, highp vec3 start, highp vec3 delta,
+int traceHiZ(const highp sampler2D depthBuffer, highp vec3 start, highp vec3 delta,
         highp vec3 q0, highp vec3 q1, highp float k0, highp float k1,
         float thickness, int maxLevel, int maxSteps,
         out highp vec3 hit, out float hitConfidence);
@@ -34,7 +48,7 @@ bool traceHiZ(const highp sampler2D depthBuffer, highp vec3 start, highp vec3 de
 // Clips the ray to the near plane, projects it, and traces it with one of the tracers above.
 // The setup is adapted from McGuire and Mara, see surface_light_reflections_linear.fs for the
 // license.
-bool traceScreenSpaceRay(const highp vec3 vsOrigin, const highp vec3 vsDirection,
+int traceScreenSpaceRay(const highp vec3 vsOrigin, const highp vec3 vsDirection,
         highp_mat4 uvFromViewMatrix, const highp sampler2D vsZBuffer,
         const float vsZThickness, const highp float nearPlaneZ, const float stride,
         const float jitterFraction, const highp float maxSteps, const float maxRayTraceDistance,
@@ -44,7 +58,7 @@ bool traceScreenSpaceRay(const highp vec3 vsOrigin, const highp vec3 vsDirection
     hitConfidence = 1.0;
 
     if (vsOrigin.z >= nearPlaneZ) {
-        return false;
+        return SSR_RAY_END;
     }
 
     // Clip ray to a near plane in 3D (doesn't have to be *the* near plane, although that would be a
@@ -52,7 +66,7 @@ bool traceScreenSpaceRay(const highp vec3 vsOrigin, const highp vec3 vsDirection
     highp float rayLength = ((vsOrigin.z + vsDirection.z * maxRayTraceDistance) > nearPlaneZ) ?
             (nearPlaneZ - vsOrigin.z) / vsDirection.z : maxRayTraceDistance;
     if (rayLength <= 0.0) {
-        return false;
+        return SSR_RAY_END;
     }
     highp vec3 vsEndPoint = vsDirection * rayLength + vsOrigin;
 
@@ -115,7 +129,7 @@ vec4 evaluateScreenSpaceReflections(const highp vec3 wsRayDirection) {
     // the view matrix is guaranteed to be a rigid transform
     highp vec3 vsDirection = mulMat3x3Float3(getViewFromWorldMatrix(), wsRayDirection);
     // Rays pointing straight toward the camera fade to zero below.
-    if (vsDirection.z >= 0.999) {
+    if (!CONFIG_DEBUG_SSR_TRACE_STATUS && vsDirection.z >= 0.999) {
         return Fr;
     }
 
@@ -165,9 +179,13 @@ vec4 evaluateScreenSpaceReflections(const highp vec3 wsRayDirection) {
 
     highp vec3 vsHitPoint;
     float hitConfidence;
-    if (traceScreenSpaceRay(vsOrigin, vsDirection, uvFromViewMatrix, sampler0_structure,
+    int status = traceScreenSpaceRay(vsOrigin, vsDirection, uvFromViewMatrix, sampler0_structure,
             vsZThickness, nearPlaneZ, stride, jitterFraction, maxSteps, maxRayTraceDistance,
-            hiZ, frameUniforms.ssrHiZMaxLevel, vsHitPoint, hitConfidence)) {
+            hiZ, frameUniforms.ssrHiZMaxLevel, vsHitPoint, hitConfidence);
+    if (CONFIG_DEBUG_SSR_TRACE_STATUS) {
+        return getSsrTraceStatusColor(status);
+    }
+    if (status == SSR_HIT) {
         highp vec4 reprojected = mulMat4x4Float3(frameUniforms.ssrReprojection, vsHitPoint);
         if (reprojected.w > 0.0) {
             reprojected.xy *= (1.0 / reprojected.w);

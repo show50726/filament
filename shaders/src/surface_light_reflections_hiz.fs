@@ -7,7 +7,7 @@
 // Walk cells in projected pixel space using device depth (reversed-Z in [0, 1]), which is linear
 // in screen-space parameter t for both perspective and orthographic projections. Avoids divisions
 // inside the loop; Q and k reconstruct the view-space hit point once on intersection.
-bool traceHiZ(const highp sampler2D depthBuffer, highp vec3 start, highp vec3 delta,
+int traceHiZ(const highp sampler2D depthBuffer, highp vec3 start, highp vec3 delta,
         highp vec3 q0, highp vec3 q1, highp float k0, highp float k1,
         float thickness, int maxLevel, int maxSteps,
         out highp vec3 hit, out float hitConfidence) {
@@ -16,7 +16,7 @@ bool traceHiZ(const highp sampler2D depthBuffer, highp vec3 start, highp vec3 de
     highp vec2 fsize = vec2(size);
     highp float span = max(abs(delta.x), abs(delta.y));
     if (span <= 1.0) {
-        return false;
+        return SSR_RAY_END;
     }
 
     // Skip the origin pixel. At exact cell boundaries, pick the cell ahead of the ray.
@@ -32,7 +32,7 @@ bool traceHiZ(const highp sampler2D depthBuffer, highp vec3 start, highp vec3 de
     highp vec2 boundT = mix(vec2(1.0), (bound - start.xy) * inv, hasDelta);
     highp float tMax = min(1.0, min(boundT.x, boundT.y));
     if (t >= tMax) {
-        return false;
+        return SSR_OFFSCREEN;
     }
 
     highp mat4 vfc = getViewFromClipMatrix();
@@ -48,7 +48,7 @@ bool traceHiZ(const highp sampler2D depthBuffer, highp vec3 start, highp vec3 de
     for (int i = 0; i < maxSteps; ++i) {
         highp ivec2 pixel = ivec2(mix(floor(p), ceil(p) - 1.0, negative));
         if (any(lessThan(pixel, ivec2(0))) || any(greaterThanEqual(pixel, size))) {
-            return false;
+            return SSR_OFFSCREEN;
         }
 
         highp int width = 1 << level;
@@ -94,12 +94,12 @@ bool traceHiZ(const highp sampler2D depthBuffer, highp vec3 start, highp vec3 de
                     float c = 1.0 - smoothstep(0.0, thickness, float(penetration));
                     hitConfidence = c * c;
                 }
-                return true;
+                return SSR_HIT;
             }
             behindSurface = true;
         }
         if (end >= tMax) {
-            return false;
+            return tMax < 1.0 ? SSR_OFFSCREEN : (depth == 0.0 ? SSR_NO_DEPTH : SSR_RAY_END);
         }
         // Snap crossed axes to avoid revisiting a cell due to round-off.
         t = end;
@@ -111,7 +111,7 @@ bool traceHiZ(const highp sampler2D depthBuffer, highp vec3 start, highp vec3 de
             level = min(level + 1, maxLevel);
         }
     }
-    return false;
+    return SSR_MAX_STEPS;
 }
 
 #endif // MATERIAL_HAS_REFLECTIONS
